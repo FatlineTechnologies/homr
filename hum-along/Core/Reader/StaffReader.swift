@@ -17,17 +17,19 @@ struct StaffSymbol: Codable, Equatable {
 }
 
 /// Staff image → symbols: homr's transformer (encoder, then greedy decoding) on Core ML.
-/// Models: `encoder`, `decoder-first`, `decoder-step` from `scripts/to-coreml.py`.
+/// Models from `scripts/to-coreml.py`: `encoder-kv` (the encoder plus every cross-attention
+/// key and value for the staff) and `decoder-step` (one symbol a step, caches kept as state).
 final class StaffReader {
     static let width = 1280, height = 256
     static let cacheCount = 32
 
-    let encoder: MLModel, first: MLModel, step: MLModel
+    let encoder: MLModel, step: MLModel
     let vocab: Vocabulary
     private lazy var state: MLState = step.makeState()
 
-    init(encoder: MLModel, first: MLModel, step: MLModel, vocab: Vocabulary) {
-        self.encoder = encoder; self.first = first; self.step = step; self.vocab = vocab
+    /// `encoder`: encoder-kv. `step`: decoder-step.
+    init(encoder: MLModel, step: MLModel, vocab: Vocabulary) {
+        self.encoder = encoder; self.step = step; self.vocab = vocab
     }
 
     /// From compiled models (`.mlmodelc`) and `homr-vocab.json` in one folder, e.g. the app bundle.
@@ -38,8 +40,7 @@ final class StaffReader {
             config.computeUnits = units
             return try MLModel(contentsOf: directory.appendingPathComponent("\(name).mlmodelc"), configuration: config)
         }
-        try self.init(encoder: load("encoder", encoderUnits), first: load("decoder-first", decoderUnits),
-                      step: load("decoder-step", decoderUnits),
+        try self.init(encoder: load("encoder-kv", encoderUnits), step: load("decoder-step", decoderUnits),
                       vocab: Vocabulary(contentsOf: directory.appendingPathComponent("homr-vocab.json")))
     }
 
@@ -53,32 +54,27 @@ final class StaffReader {
             for i in 0..<pixels.count { p[i] = Float16((Float(pixels[i]) / 255 - 0.7931) / 0.1738) }
         }
         let encoded = try encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: ["input": input]))
-        guard let context = encoded.featureValue(for: "output")?.multiArrayValue else { throw ReaderError.missing("encoder output") }
 
-        // Step 0: start token, the whole context; its caches go into the step model's state.
-        var tokens = Tokens(rhythm: vocab.bos, nonote: vocab.nonote)
-        var firstIn = try tokens.features()
-        firstIn["context"] = context
-        let out0 = try first.prediction(from: MLDictionaryFeatureProvider(dictionary: firstIn))
-        // One state for the reader's lifetime: making a second one for the same model crashes
-        // Core ML on the CPU (macOS 26). Reusing it is safe: each staff overwrites slot 0 and the
-        // cross-attention caches, and the mask hides self-attention slots after the current step.
+        // The staff's cross-attention keys and values go into the step model's state. One state
+        // for the reader's lifetime: making a second one for the same model crashes Core ML on
+        // the CPU (macOS 26). Reusing it is safe: this overwrites every cross-attention cache,
+        // each step writes its own self-attention slot, and the mask hides the slots after it.
         let state = self.state
-        for j in 0..<Self.cacheCount {
-            guard let src = out0.featureValue(for: "cache_out\(j)")?.multiArrayValue else { throw ReaderError.missing("cache_out\(j)") }
+        for j in 0..<Self.cacheCount where j % 4 >= 2 {
+            guard let src = encoded.featureValue(for: "cache_out\(j)")?.multiArrayValue else { throw ReaderError.missing("cache_out\(j)") }
             state.withMultiArray(for: "cache\(j)") { dst in copyCache(src, into: dst) }
         }
 
         var symbols: [StaffSymbol] = []
-        var out = out0
-        for pos in 1..<vocab.max_seq_len {
+        var tokens = Tokens(rhythm: vocab.bos, nonote: vocab.nonote)
+        for pos in 0..<vocab.max_seq_len {
+            var input = try tokens.features()
+            input["pos"] = try int32Array([1], Int32(pos))
+            let out = try step.prediction(from: MLDictionaryFeatureProvider(dictionary: input), using: state)
             let (symbol, next) = try decode(out)
             if next.rhythm == vocab.eos { break }
             symbols.append(symbol)
             tokens = next
-            var input = try tokens.features()
-            input["pos"] = try int32Array([1], Int32(pos))
-            out = try step.prediction(from: MLDictionaryFeatureProvider(dictionary: input), using: state)
         }
         return symbols
     }
@@ -222,5 +218,22 @@ func copyCache(_ src: MLMultiArray, into dst: MLMultiArray) {
         }
     }
     precondition(dst.dataType == .float16, "decoder state must be fp16")
+    // Fast path (the usual one): fp16 rows of 64 contiguous values, copied whole. The per-value
+    // loop below takes about a second a staff in a Debug build.
+    if src.dataType == .float16, srcStrides[3] == 1 {
+        src.withUnsafeBytes { s in
+            dst.withUnsafeMutableBytes { d, dstStrides in
+                guard dstStrides[3] == 1, let sb = s.baseAddress, let db = d.baseAddress else { return }
+                let row = 64 * MemoryLayout<Float16>.stride
+                for h in 0..<8 {
+                    for t in 0..<n {
+                        memcpy(db + (h * dstStrides[1] + t * dstStrides[2]) * 2, sb + (h * srcStrides[1] + t * srcStrides[2]) * 2, row)
+                    }
+                    if extra { memcpy(db + (h * dstStrides[1] + n * dstStrides[2]) * 2, sb + h * srcStrides[1] * 2, row) }
+                }
+            }
+        }
+        if dst.strides.last?.intValue == 1 { return }
+    }
     src.withUnsafeBytes { s in src.dataType == .float16 ? copy(s, Float16.self) : copy(s, Float.self) }
 }
