@@ -247,8 +247,11 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
     double rx0 = int(staff_in.min_x - 2 * u), rx1 = int(staff_in.max_x + 2 * u);
     double ry0 = int(std::max(staff_in.min_y - 4 * u, regions.start_of_closest_staff_above(staff_in.min_y)));
     double ry1 = int(std::min(staff_in.max_y + 4 * u, regions.start_of_closest_staff_below(staff_in.max_y)));
+    if (ry1 - ry0 <= 0 || rx1 - rx0 <= 0) throw std::runtime_error("empty staff region");
     cv::Size dims = canvas_size(int(ry1 - ry0), int(rx1 - rx0));
+    if (dims.width <= 0 || dims.height <= 0) throw std::runtime_error("staff region too thin");
     double scale = dims.height / (ry1 - ry0);
+    if (int(page.cols * scale) <= 0 || int(page.rows * scale) <= 0) throw std::runtime_error("staff scaled to nothing");
     cv::Mat scaled;
     cv::resize(page, scaled, cv::Size(int(page.cols * scale), int(page.rows * scale)));
     double r[4] = {py_round(rx0 * scale), py_round(ry0 * scale), py_round(rx1 * scale), py_round(ry1 * scale)};
@@ -260,6 +263,7 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
     auto tform = std::make_shared<PiecewiseAffine>(dewarp_staff_image(img, staff));
     img = tform->warp_image(img);
     img = crop_and_top(img, r2[0], r2[1], r2[2], r2[3], tl2);
+    if (img.empty()) throw std::runtime_error("staff cropped to nothing");
     img = remove_black_contours_at_edges_of_image(img, staff.average_unit_size);
     cv::Size before = img.size();
     cv::Mat resized;

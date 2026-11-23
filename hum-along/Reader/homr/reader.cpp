@@ -41,7 +41,14 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     for (size_t r = 0; r < rows.size(); r++)
         for (size_t k = 0; k < rows[r].staffs.size(); k++) {
             auto& staff = *rows[r].staffs[k];
-            PreparedStaff ps = prepare_staff_image(staff, p.preprocessed, regions);
+            PreparedStaff ps;
+            try {
+                ps = prepare_staff_image(staff, p.preprocessed, regions);
+            } catch (const std::exception& e) {
+                // homr would stop the whole page here; one staff it can't straighten is skipped.
+                log << "staff in system " << r << " skipped: " << e.what() << "\n";
+                continue;
+            }
             ReadStaff out;
             out.image = ps.image;
             out.system = int(r);
