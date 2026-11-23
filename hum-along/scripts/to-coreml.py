@@ -38,12 +38,13 @@ def to_fp32(model):
 def allow_newer_ops():
     """onnx2torch knows Resize only up to opset 13; homr's models are opset 18. The extra
     attributes opset 18 added (antialias, keep_aspect_ratio_policy) are at their defaults
-    in homr's models, so the opset 13 converter gives the same result."""
+    in homr's models, so the opset 13 converter gives the same result. Split (decoder): opset 18
+    added num_outputs, which the v13 converter already takes from the number of outputs."""
     from onnx2torch.node_converters import registry as r
     for desc, fn in list(r._CONVERTER_REGISTRY.items()):
-        if desc.operation_type == "Resize" and desc.version == 13:
+        if desc.operation_type in ("Resize", "Split") and desc.version == 13:
             for v in (18, 19):
-                r._CONVERTER_REGISTRY[r.OperationDescription(domain=desc.domain, operation_type="Resize", version=v)] = fn
+                r._CONVERTER_REGISTRY[r.OperationDescription(domain=desc.domain, operation_type=desc.operation_type, version=v)] = fn
 
 allow_newer_ops()
 
@@ -89,6 +90,310 @@ def encoder():
     cos = (ref * got).sum(-1) / (np.linalg.norm(ref, axis=-1) * np.linalg.norm(got, axis=-1))
     print(f"  cosine per position: min {cos.min():.4f}")
     print(f"  wrote {out}")
+
+# --- Decoder -------------------------------------------------------------------------------
+# homr's fp16 decoder (tools/omr/models/decoder.onnx) uses two fused com.microsoft operators
+# that onnx2torch doesn't know, plus one If node. These converters rebuild them in PyTorch.
+from torch import nn
+from onnx2torch.node_converters.registry import add_converter
+from onnx2torch.utils.common import OnnxMapping, OnnxToTorchModule, OperationConverterResult
+
+OPSET = 18   # the decoder's main opset
+def rename_ms_ops(model):
+    """onnx2torch builds module names from the op's domain, and PyTorch rejects the "." in
+    "com.microsoft". Move the two fused ops into the main domain under their own names."""
+    inits = {i.name: numpy_helper.to_array(i) for i in model.graph.initializer}
+    for n in model.graph.node:
+        # Unused optional inputs at the end ("" names) trip onnx2torch's Clip converter.
+        while n.input and n.input[-1] == "" and n.op_type != "MultiHeadAttention":
+            n.input.pop()
+        if n.domain == "com.microsoft":
+            n.domain = ""; n.op_type = "Ms" + n.op_type
+        elif n.op_type == "ReduceMean" and len(n.input) == 2:
+            # Opset 18 moved ReduceMean's axes to an input, which onnx2torch doesn't read yet.
+            axes = inits[n.input[1]].tolist()
+            n.op_type = "MsReduceMean"; del n.input[1:]
+            n.attribute.append(onnx.helper.make_attribute("axes", axes if isinstance(axes, list) else [axes]))
+    return model
+
+class ReduceMean(nn.Module, OnnxToTorchModule):
+    def __init__(self, axes, keepdims):
+        super().__init__(); self.axes, self.keepdims = axes, keepdims
+    def forward(self, x):
+        return x.mean(dim=self.axes, keepdim=self.keepdims)
+
+@add_converter(operation_type="MsReduceMean", version=OPSET)
+def _rmean(node, graph):
+    return OperationConverterResult(
+        torch_module=ReduceMean(list(node.attributes["axes"]), bool(node.attributes.get("keepdims", 1))),
+        onnx_mapping=OnnxMapping(inputs=tuple(node.input_values), outputs=tuple(node.output_values)))
+
+class SkipLayerNorm(nn.Module, OnnxToTorchModule):
+    """LayerNorm(input + skip [+ bias]); output 3 is the sum itself."""
+    def __init__(self, eps, want_sum):
+        super().__init__(); self.eps, self.want_sum = eps, want_sum
+    def forward(self, x, skip, gamma, beta=None, bias=None):
+        s = x + skip if bias is None else x + skip + bias
+        out = nn.functional.layer_norm(s, s.shape[-1:], gamma, beta, self.eps)
+        # Outputs 1 and 2 (mean, inverse std) are never used by homr's decoder.
+        return (out, s, s, s) if self.want_sum else out
+
+@add_converter(operation_type="MsSkipLayerNormalization", version=OPSET)
+def _sln(node, graph):
+    outs = node.output_values
+    want_sum = len(outs) > 3 and outs[3] != ""
+    return OperationConverterResult(
+        torch_module=SkipLayerNorm(node.attributes.get("epsilon", 1e-12), want_sum),
+        onnx_mapping=OnnxMapping(inputs=tuple(i for i in node.input_values if i),
+                                 outputs=tuple(outs) if want_sum else (outs[0],)))
+
+class MultiHeadAttention(nn.Module, OnnxToTorchModule):
+    """q, k, v as (batch, seq, 512); past key/value (batch, heads, past, 64) are concatenated
+    in front of the new key/value and returned as present key/value."""
+    def __init__(self, heads, causal):
+        super().__init__(); self.heads, self.causal = heads, causal
+    # Set by StepDecoder while it traces: fixed-size buffers instead of growing caches.
+    step = None
+
+    def forward(self, q, k, v, past_k, past_v):
+        # Sizes as Python constants (homr: 8 heads of 64), so the tracer doesn't turn them into casts.
+        b, h, dh = 1, self.heads, 64; d = h * dh
+        split = lambda t: t.reshape(b, -1, h, dh).transpose(1, 2)
+        k, v = split(k), split(v)
+        q = split(q)
+        bias = None
+        if MultiHeadAttention.step is not None:
+            st = MultiHeadAttention.step
+            if self.causal:
+                # Self-attention: past_k is the whole buffer; this step's key goes in slot `pos`,
+                # and the mask hides the slots after it.
+                k = past_k * (1 - st["onehot"]) + k * st["onehot"]
+                v = past_v * (1 - st["onehot"]) + v * st["onehot"]
+                bias = st["mask"]
+            else:
+                # Cross-attention: the staff's 1280 keys, fixed after the first step. homr appends
+                # the key of context[:, :1] again on every later step; those copies equal position 0,
+                # so the same attention is position 0 counted (1 + pos) times: a log(1 + pos) bias.
+                k, v = past_k, past_v
+                bias = st["cross_bias"]
+        elif past_k.shape[2] > 0:   # empty on the first step (fixed when traced, so Core ML sees no 0-size tensor)
+            k = torch.cat([past_k, k], 2); v = torch.cat([past_v, v], 2)
+        att = (q @ k.transpose(-1, -2)) * dh ** -0.5
+        if bias is not None:
+            att = att + bias
+        elif self.causal and q.shape[2] > 1:   # homr decodes one token at a time, so never taken
+            sq, sk = q.shape[2], k.shape[2]
+            att = att.masked_fill(torch.ones(sq, sk, dtype=torch.bool).triu(sk - sq + 1), float("-inf"))
+        out = (att.softmax(-1) @ v).transpose(1, 2).reshape(b, -1, d)
+        return out, k, v
+
+@add_converter(operation_type="MsMultiHeadAttention", version=OPSET)
+def _mha(node, graph):
+    i = node.input_values
+    assert not any(i[3:6]), "bias / mask inputs not supported"
+    return OperationConverterResult(
+        torch_module=MultiHeadAttention(node.attributes["num_heads"], bool(node.attributes.get("unidirectional", 0))),
+        onnx_mapping=OnnxMapping(inputs=(i[0], i[1], i[2], i[6], i[7]), outputs=tuple(node.output_values)))
+
+class Gather(nn.Module, OnnxToTorchModule):
+    """ONNX Gather as index_select. onnx2torch's version indexes with x[..., idx], which the
+    tracer turns into an int() cast that coremltools can't convert."""
+    def __init__(self, axis):
+        super().__init__(); self.axis = axis
+    def forward(self, x, idx):
+        a = self.axis % x.dim()
+        i = idx.reshape(-1).long()
+        i = torch.where(i < 0, i + x.shape[a], i)   # ONNX allows negative indices
+        out = torch.index_select(x, a, i)
+        return out.reshape(x.shape[:a] + idx.shape + x.shape[a + 1:])
+
+def _gather(node, graph):
+    return OperationConverterResult(torch_module=Gather(node.attributes.get("axis", 0)),
+                                    onnx_mapping=OnnxMapping(inputs=tuple(node.input_values), outputs=tuple(node.output_values)))
+from onnx2torch.node_converters import registry as _r
+_r._CONVERTER_REGISTRY[_r.OperationDescription(domain="", operation_type="Gather", version=13)] = _gather
+
+def resolve_if(model):
+    """The decoder's one If squeezes the attention map when a dimension is 1, else passes it
+    through. With batch 1 and one token per step it always takes the same branch, so replace it
+    with that branch's node (onnx2torch has no If)."""
+    g = model.graph
+    for idx, n in enumerate(g.node):
+        if n.op_type != "If": continue
+        branches = {a.name: a.g for a in n.attribute}
+        # Find which branch runs: ask ONNX Runtime for the condition on a step-0 input.
+        probe = onnx.ModelProto(); probe.CopyFrom(model)
+        probe.graph.output.append(onnx.helper.make_tensor_value_info(n.input[0], TensorProto.BOOL, None))
+        cond = ort.InferenceSession(probe.SerializeToString()).run([n.input[0]], decoder_inputs(0, dtype=np.float16))[0]
+        sub = branches["then_branch" if bool(cond) else "else_branch"]
+        assert len(sub.node) == 1
+        new = onnx.NodeProto(); new.CopyFrom(sub.node[0])
+        del new.output[:]; new.output.extend(n.output)
+        g.node.remove(n); g.node.insert(idx, new)
+        print(f"  If → {new.op_type} (condition {bool(cond)})")
+        return model
+    return model
+
+DEC_LAYERS = 16          # 8 blocks × (self-attention, cross-attention): 32 key/value caches
+CONTEXT = 1280           # encoder positions for one staff
+def decoder_inputs(step, cache=None, context=None, dtype=np.float32):
+    """Inputs for one greedy decoding step, laid out as homr feeds them."""
+    rng = np.random.default_rng(1)
+    if context is None:
+        context = rng.standard_normal((1, CONTEXT, 512)).astype(dtype)
+    tok = lambda v: np.array([[v]], np.int64)
+    feed = {"rhythms": tok(1 if step == 0 else 5), "pitchs": tok(0), "lifts": tok(0),
+            "articulations": tok(0), "slurs": tok(0),
+            "context": context if step == 0 else context[:, :1],
+            "cache_len": np.array([step], np.int64)}
+    for j in range(DEC_LAYERS * 2):
+        feed[f"cache_in{j}"] = cache[j] if cache is not None else np.zeros((1, 8, 0, 64), dtype)
+    return feed
+
+class FlatDecoder(nn.Module):
+    """onnx2torch returns each attention layer's present key and value together as one tuple;
+    flatten them back into the 39 outputs ONNX has (7 heads, then cache_out0..31)."""
+    def __init__(self, net):
+        super().__init__(); self.net = net
+    def forward(self, *inputs):
+        flat = []
+        for t in self.net(*inputs):
+            flat.extend(t[1:] if isinstance(t, tuple) else [t])
+        return tuple(flat)
+
+DEC_OUT = ["out_rhythms", "out_pitchs", "out_lifts", "out_positions", "out_articulations", "out_slurs", "attention"]
+
+def decoder():
+    """One greedy step: tokens + context + 32 caches -> logits + 32 caches (one longer)."""
+    onnx_path = f"{SRC}/decoder.onnx"
+    sess = ort.InferenceSession(onnx_path)
+    model = rename_ms_ops(to_fp32(resolve_if(onnx.load(onnx_path))))
+    net = FlatDecoder(convert(model)).eval()
+    names = [o.name for o in model.graph.output]
+    # Run 6 steps with ONNX Runtime (fp16) and with PyTorch (fp32) side by side.
+    ctx = decoder_inputs(0)["context"]
+    cache_ref = cache_pt = None
+    for step in range(6):
+        ref = sess.run(None, {k: (v.astype(np.float16) if v.dtype == np.float32 else v)
+                              for k, v in decoder_inputs(step, cache_ref, ctx).items()})
+        feed = decoder_inputs(step, cache_pt, ctx)
+        with torch.no_grad():
+            got = net(*[torch.from_numpy(feed[i.name]) for i in model.graph.input])
+        assert len(got) == len(names), (len(got), len(names))
+        got = [t.numpy() for t in got]
+        out = dict(zip(names, got)); refd = dict(zip(names, ref))
+        same = all(refd[n].argmax(-1).item() == out[n].argmax(-1).item() for n in DEC_OUT[:6])
+        err = max(np.abs(refd[n].astype(np.float32) - out[n]).max() for n in DEC_OUT[:6])
+        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, "
+              f"self-attention cache {out['cache_out0'].shape[2]}, cross-attention cache {out['cache_out2'].shape[2]}")
+        cache_ref = ref[7:]; cache_pt = got[7:]
+    to_coreml_decoder(net, model, ctx)
+
+class FirstStep(nn.Module):
+    """Step 0: start tokens and the whole staff context; caches start empty."""
+    def __init__(self, net, n_in):
+        super().__init__(); self.net, self.n_in = net, n_in
+    def forward(self, rhythms, pitchs, lifts, articulations, slurs, context):
+        empty = torch.zeros(1, 8, 0, 64)
+        return self.net(rhythms, pitchs, lifts, articulations, slurs, context,
+                        torch.zeros(1, dtype=torch.int64), *[empty] * (self.n_in - 7))
+
+MAX_STEPS = 608          # homr's max_seq_len
+
+def to_coreml_decoder(net, model, ctx):
+    names = [o.name for o in model.graph.output]
+    in_names = [i.name for i in model.graph.input]
+    tok = lambda: ct.TensorType(shape=(1, 1), dtype=np.int32)
+    tok_names = ["rhythms", "pitchs", "lifts", "articulations", "slurs"]
+    outputs = [ct.TensorType(name=n) for n in names]
+
+    # Reference run in PyTorch: steps 0..3, keeping the inputs of each step.
+    feeds, refs, cache = [], [], None
+    for step in range(8):
+        feed = decoder_inputs(step, cache, ctx)
+        with torch.no_grad():
+            got = [t.numpy() for t in net(*[torch.from_numpy(feed[n]) for n in in_names])]
+        feeds.append(feed); refs.append(got); cache = got[7:]
+
+    def check(ml, step, feed, state=None):
+        t = time.time(); out = ml.predict(feed, state) if state else ml.predict(feed); dt = time.time() - t
+        ref = dict(zip(names, refs[step]))
+        same = all(ref[n].argmax(-1).item() == out[n].argmax(-1).item() for n in DEC_OUT[:6])
+        err = max(np.abs(ref[n] - out[n]).max() for n in DEC_OUT[:6])
+        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, {dt*1000:.0f} ms on the Mac")
+        return out
+
+    # decoder-first
+    first = FirstStep(net, len(in_names)).eval()
+    f0 = feeds[0]
+    ex = [torch.from_numpy(f0[n]) for n in tok_names] + [torch.from_numpy(f0["context"])]
+    with torch.no_grad():
+        traced = torch.jit.trace(first, ex, check_trace=False)
+    ml = ct.convert(traced, inputs=[ct.TensorType(name=n, shape=(1, 1), dtype=np.int32) for n in tok_names]
+                    + [ct.TensorType(name="context", shape=(1, CONTEXT, 512))],
+                    outputs=outputs, minimum_deployment_target=ct.target.iOS18,
+                    compute_precision=ct.precision.FLOAT16)
+    ml.short_description = "homr transformer decoder, first step: start tokens + one staff's context -> logits + 32 caches"
+    ml.save(f"{MODELS}/decoder-first.mlpackage"); print(f"  wrote {MODELS}/decoder-first.mlpackage")
+    check(ml, 0, {n: f0[n].astype(np.int32) for n in tok_names} | {"context": f0["context"]})
+
+    # decoder-step: fixed sizes, the 32 caches kept in the model as state (iOS 18).
+    step_model = StepDecoder(net).eval()
+    ex = [torch.from_numpy(feeds[1][n]) for n in tok_names] + [torch.tensor([1], dtype=torch.int32)]
+    with torch.no_grad():
+        traced = torch.jit.trace(step_model, ex, check_trace=False)
+    states = [ct.StateType(wrapped_type=ct.TensorType(shape=tuple(step_model.get_buffer(f"cache{j}").shape),
+                                                      dtype=np.float16), name=f"cache{j}")
+              for j in range(DEC_LAYERS * 2)]
+    ml = ct.convert(traced, inputs=[ct.TensorType(name=n, shape=(1, 1), dtype=np.int32) for n in tok_names]
+                    + [ct.TensorType(name="pos", shape=(1,), dtype=np.int32)],
+                    outputs=outputs[:7], states=states, minimum_deployment_target=ct.target.iOS18,
+                    compute_precision=ct.precision.FLOAT16)
+    ml.short_description = ("homr transformer decoder, steps 1..607: last tokens + step number -> logits. "
+                            "State cache0..31: write decoder-first's caches into slot 0 (self-attention) "
+                            "or whole (cross-attention) before step 1.")
+    ml.save(f"{MODELS}/decoder-step.mlpackage"); print(f"  wrote {MODELS}/decoder-step.mlpackage")
+
+    # Step 1..: start from the first step's caches, as the app will.
+    state = ml.make_state()
+    first_caches = refs[0][7:]
+    for j, c in enumerate(first_caches):
+        # Python's write_state takes fp32 only (the model stores fp16).
+        buf = np.zeros(tuple(step_model.get_buffer(f"cache{j}").shape), np.float32)
+        buf[:, :, :c.shape[2]] = c
+        state.write_state(f"cache{j}", buf)
+    for step in range(1, len(feeds)):
+        f = feeds[step]
+        feed = {n: f[n].astype(np.int32) for n in tok_names} | {"pos": np.array([step], np.int32)}
+        check(ml, step, feed, state)
+
+SELF_SLOTS = MAX_STEPS   # self-attention buffer: one slot per decoding step
+
+class StepDecoder(nn.Module):
+    """Decoder steps 1.. with fixed shapes. cache0..31 are buffers (Core ML state); only the
+    self-attention ones change, one slot per step."""
+    def __init__(self, net):
+        super().__init__(); self.net = net
+        for j in range(DEC_LAYERS * 2):
+            slots = SELF_SLOTS if j % 4 < 2 else CONTEXT      # cache 0,1 self; 2,3 cross; repeating
+            self.register_buffer(f"cache{j}", torch.zeros(1, 8, slots, 64, dtype=torch.float16))
+    def forward(self, rhythms, pitchs, lifts, articulations, slurs, pos):
+        slots = torch.arange(SELF_SLOTS, dtype=torch.int32)
+        onehot = (slots == pos).to(torch.float32).reshape(1, 1, SELF_SLOTS, 1)
+        mask = torch.where(slots <= pos, 0.0, -1e4).reshape(1, 1, 1, SELF_SLOTS)
+        first = (torch.arange(CONTEXT) == 0).to(torch.float32)
+        cross_bias = (first * torch.log1p(pos.to(torch.float32))).reshape(1, 1, 1, CONTEXT)
+        MultiHeadAttention.step = {"onehot": onehot, "mask": mask, "cross_bias": cross_bias}
+        try:
+            caches = [getattr(self, f"cache{j}").to(torch.float32) for j in range(DEC_LAYERS * 2)]
+            outs = self.net(rhythms.long(), pitchs.long(), lifts.long(), articulations.long(), slurs.long(),
+                            torch.zeros(1, 1, 512), pos.long(), *caches)
+        finally:
+            MultiHeadAttention.step = None
+        for j in range(DEC_LAYERS * 2):
+            if j % 4 < 2:
+                getattr(self, f"cache{j}")[:] = outs[7 + j].to(torch.float16)
+        return outs[:7]
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or ["segnet"]:
