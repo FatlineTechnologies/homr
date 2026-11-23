@@ -1,0 +1,39 @@
+import Foundation
+
+/// One staff, straightened and cropped, ready for the note reader: exactly what homr's
+/// `prepare_staff_image` hands its transformer. The page reader (`Reader/`) makes these from a
+/// photo; `StaffReader` reads the notes off them.
+struct StaffImage {
+    static let width = 1280
+    static let height = 256
+
+    /// 256 rows × 1280 columns of grayscale, row-major (0 = black, 255 = white).
+    var pixels: [UInt8]
+    /// System (treble + bass pair in a hymn) and staff number, both counted top to bottom.
+    var system: Int
+    var index: Int
+    /// Index of this staff within its system (0 = top).
+    var staffInSystem: Int
+    var isGrandStaff: Bool
+
+    /// Where the staff image sits on the photo the reader was given: a coarse grid of photo
+    /// points. `grid[r][c]` is the photo point of staff-image point
+    /// (c × width / (columns − 1), r × height / (rows − 1)). Interpolate between them.
+    var grid: [[CGPoint]]
+
+    /// The photo point of a staff-image point, by bilinear interpolation on `grid`.
+    func pagePoint(x: Double, y: Double) -> CGPoint? {
+        let rows = grid.count, cols = grid.first?.count ?? 0
+        guard rows >= 2, cols >= 2 else { return nil }
+        let gx = min(max(x / Double(Self.width) * Double(cols - 1), 0), Double(cols - 1))
+        let gy = min(max(y / Double(Self.height) * Double(rows - 1), 0), Double(rows - 1))
+        let c0 = min(Int(gx), cols - 2), r0 = min(Int(gy), rows - 2)
+        let fx = gx - Double(c0), fy = gy - Double(r0)
+        func lerp(_ a: CGPoint, _ b: CGPoint, _ t: Double) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+        }
+        let top = lerp(grid[r0][c0], grid[r0][c0 + 1], fx)
+        let bottom = lerp(grid[r0 + 1][c0], grid[r0 + 1][c0 + 1], fx)
+        return lerp(top, bottom, fy)
+    }
+}
