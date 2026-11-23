@@ -46,24 +46,95 @@ enum Melody {
         return d
     }
 
-    /// MIDI number of a pitch token (`A4`) with homr's lift (`#`, `b`, `N`, `_` = none). homr's
-    /// lift already includes the key signature.
-    static func midi(pitch: String, lift: String) -> Int? {
+    /// MIDI number of a pitch token (`A4`) with homr's lift (`#`, `b`, `N`, `_` = none).
+    /// `alter` (in semitones) overrides the lift, e.g. from the key signature.
+    static func midi(pitch: String, lift: String, alter: Int? = nil) -> Int? {
         guard let letter = pitch.first, let octave = Int(pitch.dropFirst()) else { return nil }
         let steps: [Character: Int] = ["C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11]
         guard let step = steps[letter] else { return nil }
-        let alter = ["#": 1, "##": 2, "b": -1, "bb": -2][lift] ?? 0
-        return (octave + 1) * 12 + step + alter
+        return (octave + 1) * 12 + step + (alter ?? liftAlter[lift] ?? 0)
+    }
+    static let liftAlter: [String: Int] = ["#": 1, "##": 2, "b": -1, "bb": -2, "N": 0]
+
+    /// How to spell notes homr gives without an accidental (lift `_`). homr's lift usually
+    /// includes the key signature already (a B in F major comes as `B4 b`), but it misses some.
+    struct Spelling: OptionSet {
+        let rawValue: Int
+        /// A note with no lift takes the key signature.
+        static let keySignature = Spelling(rawValue: 1)
+        /// ...or an accidental earlier in the bar on the same line or space.
+        static let barAccidentals = Spelling(rawValue: 2)
+        /// A note with no lift takes the key signature only if the decoder gave the key's
+        /// accidental at least `unsureThreshold` (homr's `_` is usually a real natural:
+        /// hymn 618's B naturals come with P(b) = 0.000, its missed flats with 0.2–0.4).
+        static let keyWhenUnsure = Spelling(rawValue: 4)
+        static let all: Spelling = [.keySignature, .barAccidentals]
+        /// The best on the answer key (Nov 23 2026): 427 +1 note, 663 +2, 618 unchanged.
+        /// Plain `.keySignature` lost 618's B naturals; `.barAccidentals` cost 427 notes.
+        static let standard: Spelling = [.keyWhenUnsure]
+    }
+    static let unsureThreshold: Float = 0.2
+
+    /// Semitones the key signature gives each letter: `fifths` < 0 flats (B E A D G C F), > 0 sharps.
+    static func keyAlters(fifths: Int) -> [Character: Int] {
+        let order: [Character] = fifths < 0 ? ["B", "E", "A", "D", "G", "C", "F"] : ["F", "C", "G", "D", "A", "E", "B"]
+        var out: [Character: Int] = [:]
+        for letter in order.prefix(min(abs(fifths), 7)) { out[letter] = fifths < 0 ? -1 : 1 }
+        return out
+    }
+
+    /// Key signature (in fifths) of a major key by its name, as a pitch code gives it ("E♭" → −3).
+    static func fifths(keyName: String) -> Int? {
+        let name = keyName.replacingOccurrences(of: "♭", with: "b").replacingOccurrences(of: "♯", with: "#")
+        return ["C": 0, "G": 1, "D": 2, "A": 3, "E": 4, "B": 5, "F#": 6, "C#": 7,
+                "F": -1, "Bb": -2, "Eb": -3, "Ab": -4, "Db": -5, "Gb": -6, "Cb": -7][name]
+    }
+
+    /// True if the staff's first clef is a bass (F) clef.
+    static func isBassClef(_ symbols: [StaffSymbol]) -> Bool {
+        symbols.first { $0.rhythm.hasPrefix("clef_") }?.rhythm.hasPrefix("clef_F") ?? false
+    }
+
+    /// The key signature homr read most often across a hymn's staves (in fifths), if any.
+    static func commonKey(_ staves: [[StaffSymbol]]) -> Int? {
+        var count: [Int: Int] = [:], first: [Int: Int] = [:]
+        for (i, symbols) in staves.enumerated() {
+            for s in symbols where s.rhythm.hasPrefix("keySignature_") {
+                if let k = Int(s.rhythm.dropFirst("keySignature_".count)) {
+                    count[k, default: 0] += 1; first[k] = first[k] ?? i
+                }
+            }
+        }
+        return count.max { a, b in a.value != b.value ? a.value < b.value : first[a.key]! > first[b.key]! }?.key
     }
 
     /// The staff's notes and rests with their start times. On a single (not grand) staff homr
-    /// keeps only the upper voices, so pass `grandStaff: false` for those.
-    static func notes(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0) -> [Note] {
+    /// keeps only the upper voices, so pass `grandStaff: false` for those. `key` (fifths)
+    /// replaces the key signatures homr read on this staff, e.g. the hymn's common key.
+    static func notes(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0,
+                      key: Int? = nil, spelling: Spelling = .standard) -> [Note] {
         let kept = grandStaff ? symbols : symbols.filter { !$0.position.hasPrefix("lower") }
         var out: [Note] = []
         var clock = GroupClock()
         var measureStart = Rational(0)
+        var keyAlter = keyAlters(fifths: key ?? 0)
+        var barAlter: [String: Int] = [:]   // "B4" -> semitones, from accidentals earlier in the bar
+        func alter(_ s: StaffSymbol) -> Int? {
+            if let a = liftAlter[s.lift] {
+                if spelling.contains(.barAccidentals) { barAlter[s.pitch] = a }
+                return a
+            }
+            if spelling.contains(.barAccidentals), let a = barAlter[s.pitch] { return a }
+            if spelling.contains(.keySignature), let letter = s.pitch.first { return keyAlter[letter] ?? 0 }
+            if spelling.contains(.keyWhenUnsure), let letter = s.pitch.first, let a = keyAlter[letter], let odds = s.liftOdds,
+               (odds[a < 0 ? "b" : "#"] ?? 0) >= unsureThreshold { return a }
+            return nil
+        }
         for group in chords(kept) {
+            if key == nil, let k = group.lazy.compactMap({ s in
+                s.rhythm.hasPrefix("keySignature_") ? Int(s.rhythm.dropFirst("keySignature_".count)) : nil }).first {
+                keyAlter = keyAlters(fifths: k)
+            }
             let timed = group.compactMap { s -> (StaffSymbol, Rational)? in
                 guard let d = duration(of: s.rhythm), d > Rational(0) else { return nil }
                 return (s, d)
@@ -71,7 +142,7 @@ enum Melody {
             if !timed.isEmpty {
                 clock.waitForVoices(timed)
                 for (s, d) in timed {
-                    let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift)
+                    let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
                                     x: s.x, y: s.y, staff: staff))
                 }
@@ -81,6 +152,7 @@ enum Melody {
             if group.contains(where: { $0.rhythm.contains("barline") || $0.rhythm.hasPrefix("repeat") }) {
                 measureStart = measureStart + clock.end
                 clock = GroupClock()
+                barAlter = [:]
             }
         }
         return out

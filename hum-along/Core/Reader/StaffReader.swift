@@ -12,6 +12,8 @@ struct StaffSymbol: Codable, Equatable {
     var position: String
     var x: Float
     var y: Float
+    /// The decoder's probability for each lift (`_`, `#`, `b`, `N`, …), when read by StaffReader.
+    var liftOdds: [String: Float]? = nil
 }
 
 /// Staff image → symbols: homr's transformer (encoder, then greedy decoding) on Core ML.
@@ -93,9 +95,13 @@ final class StaffReader {
         if let att = out.featureValue(for: "attention")?.multiArrayValue, att.count >= 2 {
             x = att[0].floatValue; y = att[1].floatValue
         }
-        let symbol = StaffSymbol(rhythm: vocab.rhythm[r], pitch: vocab.pitch[p], lift: vocab.lift[l],
+        var symbol = StaffSymbol(rhythm: vocab.rhythm[r], pitch: vocab.pitch[p], lift: vocab.lift[l],
                                  articulation: vocab.articulation[a], slur: vocab.slur[s],
                                  position: vocab.position[pos], x: x, y: y)
+        if let lifts = out.featureValue(for: "out_lifts")?.multiArrayValue {
+            let probs = softmaxLastAxis(lifts)
+            symbol.liftOdds = Dictionary(uniqueKeysWithValues: zip(vocab.lift, probs))
+        }
         return (symbol, Tokens(rhythm: r, pitch: p, lift: l, articulation: a, slur: s))
     }
 
@@ -123,16 +129,25 @@ extension StaffReader {
     /// A whole hymn: its staves (from the page reader, any order) → soprano, alto, tenor and
     /// bass, one line each, systems joined end to end in time. Hymn layouts:
     /// a grand staff (both hands in one staff image); a treble and a bass staff (the bass
-    /// staff's voices become the lower ones); or a lone treble staff (a duet: soprano and alto).
-    func readHymn(_ staves: [StaffImage]) throws -> Melody.Parts {
+    /// staff's voices become the lower ones); a lone treble staff (a duet: soprano and alto);
+    /// or a lone bass staff (tenor and bass only).
+    ///
+    /// Key: `keyName` from the hymn's pitch code ("E♭") if there is one; otherwise the key
+    /// signature homr read most often across the staves (it misreads one now and then).
+    func readHymn(_ staves: [StaffImage], keyName: String? = nil) throws -> Melody.Parts {
         var all: [Melody.Note] = []
         var offset = Rational(0)
+        var symbols: [Int: [StaffSymbol]] = [:]
+        for staff in staves { symbols[staff.index] = try read(staff) }
+        let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
         let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
         for (_, system) in systems {
             var notes: [Melody.Note] = []
             for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
-                var n = Melody.notes(try read(staff), grandStaff: staff.isGrandStaff, staff: staff.index)
-                if !staff.isGrandStaff && staff.staffInSystem > 0 {
+                var n = Melody.notes(symbols[staff.index]!, grandStaff: staff.isGrandStaff, staff: staff.index, key: key)
+                // A separate bass staff (second in its system, or alone in bass clef, as a crop can
+                // leave it) holds the tenor and bass, never the melody.
+                if !staff.isGrandStaff && (staff.staffInSystem > 0 || Melody.isBassClef(symbols[staff.index]!)) {
                     for i in n.indices { n[i].position = n[i].position.replacingOccurrences(of: "upper", with: "lower") }
                 }
                 notes += n
@@ -169,6 +184,18 @@ func argmaxLastAxis(_ a: MLMultiArray) -> Int {
         return b
     }
     return a.withUnsafeBytes { p in a.dataType == .float16 ? best(p, Float16.self) : best(p, Float.self) }
+}
+
+/// Softmax along the last axis of a (1, 1, n) output, fp16 or fp32.
+func softmaxLastAxis(_ a: MLMultiArray) -> [Float] {
+    let n = a.shape.last!.intValue, stride = a.strides.last!.intValue
+    let v: [Float] = a.withUnsafeBytes { p in
+        a.dataType == .float16 ? (0..<n).map { Float(p.bindMemory(to: Float16.self)[$0 * stride]) }
+                               : (0..<n).map { p.bindMemory(to: Float.self)[$0 * stride] }
+    }
+    let m = v.max() ?? 0
+    let e = v.map { exp($0 - m) }, total = e.reduce(0, +)
+    return e.map { $0 / total }
 }
 
 /// Copies a (1, 8, n, 64) cache (fp16 or fp32) into the front of a (1, 8, slots, 64) fp16 state buffer.
