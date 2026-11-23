@@ -11,7 +11,9 @@ enum Melody {
         var start: Rational
         var duration: Rational
         var position: String     // homr's voice: upper, upper2, lower, lower2
-        var x: Float             // where on the staff image (decoder attention)
+        var x: Float             // where on the staff image (decoder attention);
+        var y: Float = .nan      //   StaffImage.pagePoint maps it to the photo
+        var staff: Int = 0       // StaffImage.index of the staff it was read from
         var isUpperStaff: Bool { !position.hasPrefix("lower") }
     }
 
@@ -56,7 +58,7 @@ enum Melody {
 
     /// The staff's notes and rests with their start times. On a single (not grand) staff homr
     /// keeps only the upper voices, so pass `grandStaff: false` for those.
-    static func notes(_ symbols: [StaffSymbol], grandStaff: Bool) -> [Note] {
+    static func notes(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0) -> [Note] {
         let kept = grandStaff ? symbols : symbols.filter { !$0.position.hasPrefix("lower") }
         var out: [Note] = []
         var clock = GroupClock()
@@ -70,7 +72,8 @@ enum Melody {
                 clock.waitForVoices(timed)
                 for (s, d) in timed {
                     let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift)
-                    out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position, x: s.x))
+                    out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
+                                    x: s.x, y: s.y, staff: staff))
                 }
                 clock.advance(timed)
             }

@@ -116,6 +116,35 @@ final class StaffReader {
     }
 }
 
+extension StaffReader {
+    /// One staff from the page reader.
+    func read(_ staff: StaffImage) throws -> [StaffSymbol] { try read(pixels: staff.pixels) }
+
+    /// A whole hymn: its staves (from the page reader, any order) → soprano, alto, tenor and
+    /// bass, one line each, systems joined end to end in time. Hymn layouts:
+    /// a grand staff (both hands in one staff image); a treble and a bass staff (the bass
+    /// staff's voices become the lower ones); or a lone treble staff (a duet: soprano and alto).
+    func readHymn(_ staves: [StaffImage]) throws -> Melody.Parts {
+        var all: [Melody.Note] = []
+        var offset = Rational(0)
+        let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
+        for (_, system) in systems {
+            var notes: [Melody.Note] = []
+            for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
+                var n = Melody.notes(try read(staff), grandStaff: staff.isGrandStaff, staff: staff.index)
+                if !staff.isGrandStaff && staff.staffInSystem > 0 {
+                    for i in n.indices { n[i].position = n[i].position.replacingOccurrences(of: "upper", with: "lower") }
+                }
+                notes += n
+            }
+            for i in notes.indices { notes[i].start = notes[i].start + offset }
+            offset = notes.map { $0.start + $0.duration }.max() ?? offset
+            all += notes
+        }
+        return Melody.parts(all)
+    }
+}
+
 enum ReaderError: Error, LocalizedError {
     case missing(String)
     var errorDescription: String? {
