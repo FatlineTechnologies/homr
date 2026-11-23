@@ -171,9 +171,8 @@ class MultiHeadAttention(nn.Module, OnnxToTorchModule):
                 v = past_v * (1 - st["onehot"]) + v * st["onehot"]
                 bias = st["mask"]
             else:
-                # Cross-attention: the staff's 1280 keys, fixed after the first step. homr appends
-                # the key of context[:, :1] again on every later step; those copies equal position 0,
-                # so the same attention is position 0 counted (1 + pos) times: a log(1 + pos) bias.
+                # Cross-attention: the staff's 1280 keys plus the extra position-0 slot, fixed after
+                # the first step; cross_bias weights the extra slot (see StepDecoder).
                 k, v = past_k, past_v
                 bias = st["cross_bias"]
         elif past_k.shape[2] > 0:   # empty on the first step (fixed when traced, so Core ML sees no 0-size tensor)
@@ -234,6 +233,48 @@ def resolve_if(model):
         return model
     return model
 
+def add_attention_bias(model):
+    """Add an input `attn_bias` (1, 1, 1, K) to the cross-attention scores that homr's attention
+    map (the `attention` output, each symbol's position) is computed from. Zeros give homr's
+    graph unchanged; the step model uses it for the extra position-0 slot (see StepDecoder)."""
+    g = model.graph
+    g.input.append(onnx.helper.make_tensor_value_info("attn_bias", TensorProto.FLOAT, [1, 1, 1, "K"]))
+    for idx, n in enumerate(list(g.node)):
+        if n.op_type == "Softmax" and "/attend/" in n.name:
+            biased = n.input[0] + "_biased"
+            g.node.insert(list(g.node).index(n), onnx.helper.make_node("Add", [n.input[0], "attn_bias"], [biased]))
+            n.input[0] = biased
+    return model
+
+class ClipNorm(nn.Module, OnnxToTorchModule):
+    """max(x, lo) / max over all of it. Replaces the Clip before homr's x**4 attention weights:
+    the weights are normalised afterwards, so dividing by the largest first changes nothing,
+    but in fp16 it keeps x**4 from underflowing to 0 (0/0 = NaN, or lost small weights)."""
+    def __init__(self, lo):
+        super().__init__(); self.lo = lo
+    def forward(self, x):
+        m = torch.clamp(x, min=self.lo)
+        return m / m.max()
+
+@add_converter(operation_type="MsClipNorm", version=OPSET)
+def _clipnorm(node, graph):
+    return OperationConverterResult(torch_module=ClipNorm(node.attributes["lo"]),
+                                    onnx_mapping=OnnxMapping(inputs=(node.input_values[0],), outputs=tuple(node.output_values)))
+
+def normalise_attention_clip(model):
+    g = model.graph
+    consts = {n.output[0]: numpy_helper.to_array(n.attribute[0].t) for n in g.node if n.op_type == "Constant"}
+    consts |= {i.name: numpy_helper.to_array(i) for i in g.initializer}
+    users = {}
+    for n in g.node:
+        for i in n.input: users.setdefault(i, []).append(n.op_type)
+    for n in g.node:
+        if n.op_type == "Clip" and users.get(n.output[0]) == ["Pow"]:
+            lo = float(consts[n.input[1]])
+            n.op_type = "MsClipNorm"; del n.input[1:]
+            n.attribute.append(onnx.helper.make_attribute("lo", lo))
+    return model
+
 DEC_LAYERS = 16          # 8 blocks × (self-attention, cross-attention): 32 key/value caches
 CONTEXT = 1280           # encoder positions for one staff
 def decoder_inputs(step, cache=None, context=None, dtype=np.float32):
@@ -267,7 +308,7 @@ def decoder():
     """One greedy step: tokens + context + 32 caches -> logits + 32 caches (one longer)."""
     onnx_path = f"{SRC}/decoder.onnx"
     sess = ort.InferenceSession(onnx_path)
-    model = rename_ms_ops(to_fp32(resolve_if(onnx.load(onnx_path))))
+    model = normalise_attention_clip(add_attention_bias(rename_ms_ops(to_fp32(resolve_if(onnx.load(onnx_path))))))
     net = FlatDecoder(convert(model)).eval()
     names = [o.name for o in model.graph.output]
     # Run 6 steps with ONNX Runtime (fp16) and with PyTorch (fp32) side by side.
@@ -277,6 +318,7 @@ def decoder():
         ref = sess.run(None, {k: (v.astype(np.float16) if v.dtype == np.float32 else v)
                               for k, v in decoder_inputs(step, cache_ref, ctx).items()})
         feed = decoder_inputs(step, cache_pt, ctx)
+        feed["attn_bias"] = np.zeros((1, 1, 1, CONTEXT + step), np.float32)
         with torch.no_grad():
             got = net(*[torch.from_numpy(feed[i.name]) for i in model.graph.input])
         assert len(got) == len(names), (len(got), len(names))
@@ -284,7 +326,8 @@ def decoder():
         out = dict(zip(names, got)); refd = dict(zip(names, ref))
         same = all(refd[n].argmax(-1).item() == out[n].argmax(-1).item() for n in DEC_OUT[:6])
         err = max(np.abs(refd[n].astype(np.float32) - out[n]).max() for n in DEC_OUT[:6])
-        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, "
+        att = np.abs(refd["attention"].astype(np.float32) - out["attention"]).max()
+        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, attention point off {att:.2g} px, "
               f"self-attention cache {out['cache_out0'].shape[2]}, cross-attention cache {out['cache_out2'].shape[2]}")
         cache_ref = ref[7:]; cache_pt = got[7:]
     to_coreml_decoder(net, model, ctx)
@@ -296,7 +339,8 @@ class FirstStep(nn.Module):
     def forward(self, rhythms, pitchs, lifts, articulations, slurs, context):
         empty = torch.zeros(1, 8, 0, 64)
         return self.net(rhythms, pitchs, lifts, articulations, slurs, context,
-                        torch.zeros(1, dtype=torch.int64), *[empty] * (self.n_in - 7))
+                        torch.zeros(1, dtype=torch.int64), *[empty] * (DEC_LAYERS * 2),
+                        torch.zeros(1, 1, 1, CONTEXT))
 
 MAX_STEPS = 608          # homr's max_seq_len
 
@@ -311,6 +355,7 @@ def to_coreml_decoder(net, model, ctx):
     feeds, refs, cache = [], [], None
     for step in range(8):
         feed = decoder_inputs(step, cache, ctx)
+        feed["attn_bias"] = np.zeros((1, 1, 1, CONTEXT + step), np.float32)
         with torch.no_grad():
             got = [t.numpy() for t in net(*[torch.from_numpy(feed[n]) for n in in_names])]
         feeds.append(feed); refs.append(got); cache = got[7:]
@@ -320,7 +365,8 @@ def to_coreml_decoder(net, model, ctx):
         ref = dict(zip(names, refs[step]))
         same = all(ref[n].argmax(-1).item() == out[n].argmax(-1).item() for n in DEC_OUT[:6])
         err = max(np.abs(ref[n] - out[n]).max() for n in DEC_OUT[:6])
-        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, {dt*1000:.0f} ms on the Mac")
+        att = np.abs(ref["attention"] - out["attention"]).max()
+        print(f"  step {step}: same tokens {same}, max logit diff {err:.3g}, attention point off {att:.2g} px, {dt*1000:.0f} ms on the Mac")
         return out
 
     # decoder-first
@@ -350,8 +396,8 @@ def to_coreml_decoder(net, model, ctx):
                     outputs=outputs[:7], states=states, minimum_deployment_target=ct.target.iOS18,
                     compute_precision=ct.precision.FLOAT16)
     ml.short_description = ("homr transformer decoder, steps 1..607: last tokens + step number -> logits. "
-                            "State cache0..31: write decoder-first's caches into slot 0 (self-attention) "
-                            "or whole (cross-attention) before step 1.")
+                            "State cache0..31: before step 1 write decoder-first's caches into slot 0 (self-attention), "
+                            "or slots 0..1279 plus slot 0 again into slot 1280 (cross-attention).")
     ml.save(f"{MODELS}/decoder-step.mlpackage"); print(f"  wrote {MODELS}/decoder-step.mlpackage")
 
     # Step 1..: start from the first step's caches, as the app will.
@@ -361,6 +407,8 @@ def to_coreml_decoder(net, model, ctx):
         # Python's write_state takes fp32 only (the model stores fp16).
         buf = np.zeros(tuple(step_model.get_buffer(f"cache{j}").shape), np.float32)
         buf[:, :, :c.shape[2]] = c
+        if j % 4 >= 2:
+            buf[:, :, CONTEXT] = c[:, :, 0]   # the extra slot: position 0 again
         state.write_state(f"cache{j}", buf)
     for step in range(1, len(feeds)):
         f = feeds[step]
@@ -375,19 +423,23 @@ class StepDecoder(nn.Module):
     def __init__(self, net):
         super().__init__(); self.net = net
         for j in range(DEC_LAYERS * 2):
-            slots = SELF_SLOTS if j % 4 < 2 else CONTEXT      # cache 0,1 self; 2,3 cross; repeating
+            slots = SELF_SLOTS if j % 4 < 2 else CONTEXT + 1  # cache 0,1 self; 2,3 cross; repeating
             self.register_buffer(f"cache{j}", torch.zeros(1, 8, slots, 64, dtype=torch.float16))
     def forward(self, rhythms, pitchs, lifts, articulations, slurs, pos):
         slots = torch.arange(SELF_SLOTS, dtype=torch.int32)
         onehot = (slots == pos).to(torch.float32).reshape(1, 1, SELF_SLOTS, 1)
         mask = torch.where(slots <= pos, 0.0, -1e4).reshape(1, 1, 1, SELF_SLOTS)
-        first = (torch.arange(CONTEXT) == 0).to(torch.float32)
-        cross_bias = (first * torch.log1p(pos.to(torch.float32))).reshape(1, 1, 1, CONTEXT)
+        # Cross-attention: homr appends the key of encoder position 0 again on every step, so at
+        # step `pos` it holds `pos` copies of it after the 1280. Slot 1280 holds one copy, and a
+        # log(pos) bias counts it `pos` times: the same softmax, and homr's attention map (which
+        # keeps only the first 1280) gets the same total too.
+        extra = (torch.arange(CONTEXT + 1) == CONTEXT).to(torch.float32)
+        cross_bias = (extra * torch.log(pos.to(torch.float32))).reshape(1, 1, 1, CONTEXT + 1)
         MultiHeadAttention.step = {"onehot": onehot, "mask": mask, "cross_bias": cross_bias}
         try:
             caches = [getattr(self, f"cache{j}").to(torch.float32) for j in range(DEC_LAYERS * 2)]
             outs = self.net(rhythms.long(), pitchs.long(), lifts.long(), articulations.long(), slurs.long(),
-                            torch.zeros(1, 1, 512), pos.long(), *caches)
+                            torch.zeros(1, 1, 512), pos.long(), *caches, cross_bias)
         finally:
             MultiHeadAttention.step = None
         for j in range(DEC_LAYERS * 2):

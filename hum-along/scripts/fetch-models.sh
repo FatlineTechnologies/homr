@@ -18,3 +18,16 @@ if [ ! -f "tools/omr/dl/decoder509/$DEC.onnx" ]; then
 fi
 cp "tools/omr/dl/decoder509/$DEC.onnx" tools/omr/models/decoder.onnx
 ls -la tools/omr/models
+
+# homr's vocabularies (index -> token for each decoder output), for Core/Reader/Vocabulary.swift.
+tools/omr/homr-venv/bin/python -I -c '
+import json
+from homr.transformer.configs import Config
+c = Config()
+inv = lambda d: [k for k, _ in sorted(d.items(), key=lambda kv: kv[1])]
+v = {"rhythm": inv(c.rhythm_vocab), "pitch": inv(c.pitch_vocab), "lift": inv(c.lift_vocab),
+     "position": inv(c.position_vocab), "articulation": inv(c.articulation_vocab), "slur": inv(c.slur_vocab),
+     "bos": c.bos_token, "eos": c.eos_token, "nonote": c.nonote_token, "max_seq_len": c.max_seq_len}
+json.dump(v, open("App/Models/homr-vocab.json", "w"), indent=0)
+print({k: len(x) for k, x in v.items() if isinstance(x, list)})
+'

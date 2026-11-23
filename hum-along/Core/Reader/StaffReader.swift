@@ -1,0 +1,170 @@
+import CoreML
+import Foundation
+
+/// One symbol homr's decoder reads from a staff, as homr's `EncodedSymbol` holds it.
+/// `x`, `y`: where on the 1280 × 256 staff image the decoder was looking (its attention).
+struct StaffSymbol: Codable, Equatable {
+    var rhythm: String
+    var pitch: String
+    var lift: String
+    var articulation: String
+    var slur: String
+    var position: String
+    var x: Float
+    var y: Float
+}
+
+/// Staff image → symbols: homr's transformer (encoder, then greedy decoding) on Core ML.
+/// Models: `encoder`, `decoder-first`, `decoder-step` from `scripts/to-coreml.py`.
+final class StaffReader {
+    static let width = 1280, height = 256
+    static let cacheCount = 32
+
+    let encoder: MLModel, first: MLModel, step: MLModel
+    let vocab: Vocabulary
+    private lazy var state: MLState = step.makeState()
+
+    init(encoder: MLModel, first: MLModel, step: MLModel, vocab: Vocabulary) {
+        self.encoder = encoder; self.first = first; self.step = step; self.vocab = vocab
+    }
+
+    /// From compiled models (`.mlmodelc`) and `homr-vocab.json` in one folder, e.g. the app bundle.
+    convenience init(directory: URL, encoderUnits: MLComputeUnits = .cpuAndNeuralEngine,
+                     decoderUnits: MLComputeUnits = .cpuOnly) throws {
+        func load(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
+            let config = MLModelConfiguration()
+            config.computeUnits = units
+            return try MLModel(contentsOf: directory.appendingPathComponent("\(name).mlmodelc"), configuration: config)
+        }
+        try self.init(encoder: load("encoder", encoderUnits), first: load("decoder-first", decoderUnits),
+                      step: load("decoder-step", decoderUnits),
+                      vocab: Vocabulary(contentsOf: directory.appendingPathComponent("homr-vocab.json")))
+    }
+
+    /// `pixels`: 256 rows × 1280 grey, row-major, as homr's `prepare_staff_image` makes it.
+    func read(pixels: [UInt8]) throws -> [StaffSymbol] {
+        precondition(pixels.count == Self.width * Self.height, "staff image must be 1280 × 256")
+
+        // homr's ConvertToArray: x / 255, then (x − 0.7931) / 0.1738.
+        let input = try MLMultiArray(shape: [1, 1, 256, 1280], dataType: .float16)
+        input.withUnsafeMutableBufferPointer(ofType: Float16.self) { p, _ in
+            for i in 0..<pixels.count { p[i] = Float16((Float(pixels[i]) / 255 - 0.7931) / 0.1738) }
+        }
+        let encoded = try encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: ["input": input]))
+        guard let context = encoded.featureValue(for: "output")?.multiArrayValue else { throw ReaderError.missing("encoder output") }
+
+        // Step 0: start token, the whole context; its caches go into the step model's state.
+        var tokens = Tokens(rhythm: vocab.bos, nonote: vocab.nonote)
+        var firstIn = try tokens.features()
+        firstIn["context"] = context
+        let out0 = try first.prediction(from: MLDictionaryFeatureProvider(dictionary: firstIn))
+        // One state for the reader's lifetime: making a second one for the same model crashes
+        // Core ML on the CPU (macOS 26). Reusing it is safe: each staff overwrites slot 0 and the
+        // cross-attention caches, and the mask hides self-attention slots after the current step.
+        let state = self.state
+        for j in 0..<Self.cacheCount {
+            guard let src = out0.featureValue(for: "cache_out\(j)")?.multiArrayValue else { throw ReaderError.missing("cache_out\(j)") }
+            state.withMultiArray(for: "cache\(j)") { dst in copyCache(src, into: dst) }
+        }
+
+        var symbols: [StaffSymbol] = []
+        var out = out0
+        for pos in 1..<vocab.max_seq_len {
+            let (symbol, next) = try decode(out)
+            if next.rhythm == vocab.eos { break }
+            symbols.append(symbol)
+            tokens = next
+            var input = try tokens.features()
+            input["pos"] = try int32Array([1], Int32(pos))
+            out = try step.prediction(from: MLDictionaryFeatureProvider(dictionary: input), using: state)
+        }
+        return symbols
+    }
+
+    /// Greedy: the highest logit of each output, as homr does.
+    private func decode(_ out: MLFeatureProvider) throws -> (StaffSymbol, Tokens) {
+        func argmax(_ name: String) throws -> Int {
+            guard let a = out.featureValue(for: name)?.multiArrayValue else { throw ReaderError.missing(name) }
+            return argmaxLastAxis(a)
+        }
+        let r = try argmax("out_rhythms"), p = try argmax("out_pitchs"), l = try argmax("out_lifts")
+        let pos = try argmax("out_positions"), a = try argmax("out_articulations"), s = try argmax("out_slurs")
+        var x = Float.nan, y = Float.nan
+        if let att = out.featureValue(for: "attention")?.multiArrayValue, att.count >= 2 {
+            x = att[0].floatValue; y = att[1].floatValue
+        }
+        let symbol = StaffSymbol(rhythm: vocab.rhythm[r], pitch: vocab.pitch[p], lift: vocab.lift[l],
+                                 articulation: vocab.articulation[a], slur: vocab.slur[s],
+                                 position: vocab.position[pos], x: x, y: y)
+        return (symbol, Tokens(rhythm: r, pitch: p, lift: l, articulation: a, slur: s))
+    }
+
+    /// The five tokens fed back into the decoder each step (homr doesn't feed back the position).
+    private struct Tokens {
+        var rhythm: Int, pitch: Int, lift: Int, articulation: Int, slur: Int
+        init(rhythm: Int, nonote: Int) {
+            self.rhythm = rhythm; pitch = nonote; lift = nonote; articulation = nonote; slur = nonote
+        }
+        init(rhythm: Int, pitch: Int, lift: Int, articulation: Int, slur: Int) {
+            self.rhythm = rhythm; self.pitch = pitch; self.lift = lift; self.articulation = articulation; self.slur = slur
+        }
+        func features() throws -> [String: Any] {
+            ["rhythms": try int32Array([1, 1], Int32(rhythm)), "pitchs": try int32Array([1, 1], Int32(pitch)),
+             "lifts": try int32Array([1, 1], Int32(lift)), "articulations": try int32Array([1, 1], Int32(articulation)),
+             "slurs": try int32Array([1, 1], Int32(slur))]
+        }
+    }
+}
+
+enum ReaderError: Error, LocalizedError {
+    case missing(String)
+    var errorDescription: String? {
+        switch self { case .missing(let what): return "Model output missing: \(what)" }
+    }
+}
+
+private func int32Array(_ shape: [Int], _ value: Int32) throws -> MLMultiArray {
+    let a = try MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: .int32)
+    for i in 0..<a.count { a[i] = NSNumber(value: value) }
+    return a
+}
+
+/// Index of the largest value along the last axis of a (1, 1, n) output, fp16 or fp32
+/// (Core ML may hand back either, whatever the model declares).
+func argmaxLastAxis(_ a: MLMultiArray) -> Int {
+    let n = a.shape.last!.intValue, stride = a.strides.last!.intValue
+    func best<T: BinaryFloatingPoint>(_ p: UnsafeRawBufferPointer, _: T.Type) -> Int {
+        let v = p.bindMemory(to: T.self)
+        var b = 0
+        for i in 1..<n where v[i * stride] > v[b * stride] { b = i }
+        return b
+    }
+    return a.withUnsafeBytes { p in a.dataType == .float16 ? best(p, Float16.self) : best(p, Float.self) }
+}
+
+/// Copies a (1, 8, n, 64) cache (fp16 or fp32) into the front of a (1, 8, slots, 64) fp16 state buffer.
+/// Cross-attention buffers have one slot more than the 1280 positions: slot 0 goes there again
+/// (decoder-step counts it once per step, as homr does).
+func copyCache(_ src: MLMultiArray, into dst: MLMultiArray) {
+    let n = src.shape[2].intValue
+    let extra = dst.shape[2].intValue == n + 1
+    let srcStrides = src.strides.map(\.intValue)
+    func copy<T: BinaryFloatingPoint>(_ s: UnsafeRawBufferPointer, _: T.Type) {
+        let sp = s.bindMemory(to: T.self)
+        dst.withUnsafeMutableBytes { d, dstStrides in
+            let dp = d.bindMemory(to: Float16.self)
+            for h in 0..<8 {
+                for t in 0..<n {
+                    let so = h * srcStrides[1] + t * srcStrides[2], doff = h * dstStrides[1] + t * dstStrides[2]
+                    for c in 0..<64 { dp[doff + c * dstStrides[3]] = Float16(sp[so + c * srcStrides[3]]) }
+                }
+                if extra {
+                    let so = h * srcStrides[1], doff = h * dstStrides[1] + n * dstStrides[2]
+                    for c in 0..<64 { dp[doff + c * dstStrides[3]] = Float16(sp[so + c * srcStrides[3]]) }
+                }
+            }
+        }
+    }
+    precondition(dst.dataType == .float16, "decoder state must be fp16")
+    src.withUnsafeBytes { s in src.dataType == .float16 ? copy(s, Float16.self) : copy(s, Float.self) }
+}
