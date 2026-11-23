@@ -13,14 +13,16 @@ final class StaffFinder {
         reader = SLPageReader(segnet: segnet)
     }
 
-    /// Loads App/Models/segnet (compiled into the app) on the Neural Engine.
-    convenience init() throws {
+    /// Loads App/Models/segnet (compiled into the app). On the CPU by default: on Trevor's
+    /// iPhone 13 Pro Max the Neural Engine's rounding split one of the 6 test hymns' systems
+    /// (195), the CPU gives the Mac's (and homr's) result, for about 0.7 s more a page.
+    convenience init(units: MLComputeUnits = .cpuOnly) throws {
         guard let url = Bundle.main.url(forResource: "segnet", withExtension: "mlmodelc") else {
             throw NSError(domain: "SongLeader.StaffFinder", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "segnet model missing from the app"])
         }
         let config = MLModelConfiguration()
-        config.computeUnits = .all
+        config.computeUnits = units
         self.init(segnet: try MLModel(contentsOf: url, configuration: config))
     }
 

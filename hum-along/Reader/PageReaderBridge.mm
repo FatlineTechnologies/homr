@@ -66,7 +66,11 @@ static homr::SegnetRunner CoreMLRunner(MLModel* model) {
 static cv::Mat BGRFromCGImage(CGImageRef image) {
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
     cv::Mat rgba((int)h, (int)w, CV_8UC4);
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    // Keep the photo's own colour values, as cv2.imread does (it ignores colour profiles):
+    // drawing into the image's own RGB space converts nothing. iPhone photos are Display P3.
+    CGColorSpaceRef own = CGImageGetColorSpace(image);
+    CGColorSpaceRef cs = own && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB ? CGColorSpaceRetain(own)
+                                                                                   : CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(rgba.data, w, h, 8, rgba.step[0], cs,
                                              (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
