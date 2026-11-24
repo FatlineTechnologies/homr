@@ -1,5 +1,5 @@
 // The page reader: a photo of a hymn in, straightened staff images out (homr's pipeline up to
-// its transformer, with Song Leader's hymn rule for grouping staffs into systems).
+// its transformer, with Hum Along's hymn rule for grouping staffs into systems).
 #pragma once
 #include "preprocess.hpp"
 #include <string>

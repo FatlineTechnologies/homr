@@ -1,5 +1,5 @@
 // Port of homr's brace_dot_detection.py, system_repair.py, the symbol steps of main.py and
-// bar_line_detection.py / note_detection.py (only what grouping needs), plus Song Leader's
+// bar_line_detection.py / note_detection.py (only what grouping needs), plus Hum Along's
 // hymn rule (scripts/homr-hymn.py).
 #pragma once
 #include "model.hpp"
