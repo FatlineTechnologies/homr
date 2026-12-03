@@ -112,8 +112,15 @@ struct ShapeCheck {
             let steps = here.map { Self.step($0, bass: bass) }
             // A notehead right where the reader put the note: nothing to do.
             guard !steps.contains(written) else { continue }
+            // Noteheads another note of the same chord sits on are that note's (a missed head
+            // would otherwise send the melody onto the alto's).
+            var taken = Set<Int>()
+            for j in notes.indices where j != i && notes[j].start == notes[i].start {
+                let otherBass = !notes[j].isUpperStaff || bassStaff
+                if otherBass == bass, let s = notes[j].step { taken.insert(s) }
+            }
             var best: Int?
-            for (k, s) in steps.enumerated() where abs(s - written) <= 2 {
+            for (k, s) in steps.enumerated() where abs(s - written) <= 2 && !taken.contains(s) {
                 if best == nil || abs(s - written) < abs(steps[best!] - written) { best = k }
             }
             guard let k = best, let shape = degree(here[k].crop),
