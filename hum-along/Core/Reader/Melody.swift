@@ -14,6 +14,7 @@ enum Melody {
         var x: Float             // where on the staff image (decoder attention);
         var y: Float = .nan      //   StaffImage.pagePoint maps it to the photo
         var staff: Int = 0       // StaffImage.index of the staff it was read from
+        var step: Int? = nil     // letter and octave as written: octave × 7 + C D E F G A B (0–6)
         var isUpperStaff: Bool { !position.hasPrefix("lower") }
     }
 
@@ -55,6 +56,20 @@ enum Melody {
         return (octave + 1) * 12 + step + (alter ?? liftAlter[lift] ?? 0)
     }
     static let liftAlter: [String: Int] = ["#": 1, "##": 2, "b": -1, "bb": -2, "N": 0]
+
+    /// Letter and octave of a pitch token (`A4`) as one number, octave × 7 + C D E F G A B (0–6).
+    static func step(pitch: String) -> Int? {
+        guard let letter = pitch.first, let octave = Int(pitch.dropFirst()),
+              let i = Array("CDEFGAB").firstIndex(of: letter) else { return nil }
+        return octave * 7 + i
+    }
+
+    /// MIDI number of a step (as `step(pitch:)`) in a key (fifths), taking the key signature.
+    static func midi(step: Int, fifths: Int) -> Int {
+        let octave = step >= 0 ? step / 7 : (step - 6) / 7, i = step - octave * 7
+        let letter = Array("CDEFGAB")[i]
+        return (octave + 1) * 12 + [0, 2, 4, 5, 7, 9, 11][i] + (keyAlters(fifths: fifths)[letter] ?? 0)
+    }
 
     /// How to spell notes homr gives without an accidental (lift `_`). homr's lift usually
     /// includes the key signature already (a B in F major comes as `B4 b`), but it misses some.
@@ -144,7 +159,7 @@ enum Melody {
                 for (s, d) in timed {
                     let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
-                                    x: s.x, y: s.y, staff: staff))
+                                    x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch)))
                 }
                 clock.advance(timed)
             }

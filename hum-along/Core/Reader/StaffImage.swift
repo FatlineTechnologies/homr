@@ -21,6 +21,21 @@ struct StaffImage {
     /// (c × width / (columns − 1), r × height / (rows − 1)). Interpolate between them.
     var grid: [[CGPoint]]
 
+    /// A notehead the page reader found on this staff (Reader/homr/reader.cpp find_noteheads),
+    /// for the shape check (`ShapeCheck`).
+    struct Notehead {
+        /// Centre and staff line spacing, in photo points (as `grid`).
+        var page: CGPoint
+        var unit: Double
+        /// On the bass half of a grand staff.
+        var lower: Bool
+        /// Staff position: 1 = bottom line, 2 = the space above it, ...
+        var position: Int
+        /// 32 × 32 grayscale picture of it, row-major.
+        var crop: [UInt8]
+    }
+    var noteheads: [Notehead] = []
+
     /// The photo point of a staff-image point, by bilinear interpolation on `grid`.
     func pagePoint(x: Double, y: Double) -> CGPoint? {
         let rows = grid.count, cols = grid.first?.count ?? 0

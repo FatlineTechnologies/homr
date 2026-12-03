@@ -6,6 +6,20 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// A notehead the page reader found on a staff, for the shape check (StaffImage.Notehead).
+@interface SLNotehead : NSObject
+/// Centre, in photo points (as SLReadStaff.grid).
+@property(nonatomic, readonly) CGPoint page;
+/// Staff line spacing there, in photo points.
+@property(nonatomic, readonly) double unit;
+/// On the bass half of a grand staff.
+@property(nonatomic, readonly) BOOL lower;
+/// Staff position: 1 = bottom line, 2 = the space above it, ...
+@property(nonatomic, readonly) NSInteger position;
+/// 32 × 32 grayscale picture of it, row-major.
+@property(nonatomic, readonly) NSData* crop;
+@end
+
 @interface SLReadStaff : NSObject
 /// 256 × 1280 grayscale, row-major.
 @property(nonatomic, readonly) NSData* pixels;
@@ -16,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Photo points for staff-image points every 64 px: 5 rows (y = 0…256) × 21 columns (x = 0…1280),
 /// row-major, as CGPoint values.
 @property(nonatomic, readonly) NSArray<NSValue*>* grid;
+@property(nonatomic, readonly) NSArray<SLNotehead*>* noteheads;
 @end
 
 @interface SLPageReader : NSObject

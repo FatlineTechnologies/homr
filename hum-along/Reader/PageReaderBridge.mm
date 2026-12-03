@@ -4,12 +4,28 @@
 #include <opencv2/imgproc.hpp>
 #include "homr/reader.hpp"
 
+@implementation SLNotehead {
+@public
+    CGPoint _page;
+    double _unit;
+    BOOL _lower;
+    NSInteger _position;
+    NSData* _crop;
+}
+- (CGPoint)page { return _page; }
+- (double)unit { return _unit; }
+- (BOOL)lower { return _lower; }
+- (NSInteger)position { return _position; }
+- (NSData*)crop { return _crop; }
+@end
+
 @implementation SLReadStaff {
 @public
     NSData* _pixels;
     NSInteger _system, _index, _staffInSystem;
     BOOL _isGrandStaff;
     NSArray<NSValue*>* _grid;
+    NSArray<SLNotehead*>* _noteheads;
 }
 - (NSData*)pixels { return _pixels; }
 - (NSInteger)system { return _system; }
@@ -17,6 +33,7 @@
 - (NSInteger)staffInSystem { return _staffInSystem; }
 - (BOOL)isGrandStaff { return _isGrandStaff; }
 - (NSArray<NSValue*>*)grid { return _grid; }
+- (NSArray<SLNotehead*>*)noteheads { return _noteheads; }
 @end
 
 /// Runs segnet tile by tile; argmax over the 6 classes (first maximum, like np.argmax).
@@ -107,6 +124,17 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
             for (auto& row : s.grid)
                 for (auto& p : row) [g addObject:[NSValue valueWithCGPoint:CGPointMake(p.x, p.y)]];
             r->_grid = g;
+            NSMutableArray* heads = [NSMutableArray array];
+            for (auto& h : s.noteheads) {
+                SLNotehead* n = [SLNotehead new];
+                n->_page = CGPointMake(h.page.x, h.page.y);
+                n->_unit = h.unit;
+                n->_lower = h.lower;
+                n->_position = h.position;
+                n->_crop = [NSData dataWithBytes:h.crop.data() length:h.crop.size()];
+                [heads addObject:n];
+            }
+            r->_noteheads = heads;
             [out addObject:r];
         }
         return out;

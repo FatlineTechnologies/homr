@@ -130,11 +130,19 @@ extension StaffReader {
     ///
     /// Key: `keyName` from the hymn's pitch code ("E♭") if there is one; otherwise the key
     /// signature homr read most often across the staves (it misreads one now and then).
-    func readHymn(_ staves: [StaffImage], keyName: String? = nil) throws -> Melody.Parts {
-        var all: [Melody.Note] = []
-        var offset = Rational(0)
+    /// `shapes`: the shape check, which moves notes the reader put a step or two off their
+    /// noteheads (needs the key, and the noteheads the page reader found).
+    func readHymn(_ staves: [StaffImage], keyName: String? = nil, shapes: ShapeCheck? = nil) throws -> Melody.Parts {
         var symbols: [Int: [StaffSymbol]] = [:]
         for staff in staves { symbols[staff.index] = try read(staff) }
+        return Self.parts(staves, symbols: symbols, keyName: keyName, shapes: shapes)
+    }
+
+    /// `readHymn` after the reading: `symbols` holds each staff's, by `StaffImage.index`.
+    static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
+                      shapes: ShapeCheck? = nil) -> Melody.Parts {
+        var all: [Melody.Note] = []
+        var offset = Rational(0)
         let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
         let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
         for (_, system) in systems {
@@ -143,9 +151,11 @@ extension StaffReader {
                 var n = Melody.notes(symbols[staff.index]!, grandStaff: staff.isGrandStaff, staff: staff.index, key: key)
                 // A separate bass staff (second in its system, or alone in bass clef, as a crop can
                 // leave it) holds the tenor and bass, never the melody.
-                if !staff.isGrandStaff && (staff.staffInSystem > 0 || Melody.isBassClef(symbols[staff.index]!)) {
+                let bassStaff = !staff.isGrandStaff && (staff.staffInSystem > 0 || Melody.isBassClef(symbols[staff.index]!))
+                if bassStaff {
                     for i in n.indices { n[i].position = n[i].position.replacingOccurrences(of: "upper", with: "lower") }
                 }
+                if let shapes, let key { shapes.correct(&n, on: staff, bassStaff: bassStaff, fifths: key) }
                 notes += n
             }
             for i in notes.indices { notes[i].start = notes[i].start + offset }

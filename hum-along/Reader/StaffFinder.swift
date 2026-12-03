@@ -33,8 +33,11 @@ final class StaffFinder {
         let staffs = found.map { s -> StaffImage in
             let points = s.grid.map { $0.cgPointValue }
             let grid = stride(from: 0, to: points.count, by: 21).map { Array(points[$0 ..< $0 + 21]) }
+            let heads = s.noteheads.map {
+                StaffImage.Notehead(page: $0.page, unit: $0.unit, lower: $0.lower, position: $0.position, crop: [UInt8]($0.crop))
+            }
             return StaffImage(pixels: [UInt8](s.pixels), system: s.system, index: s.index,
-                              staffInSystem: s.staffInSystem, isGrandStaff: s.isGrandStaff, grid: grid)
+                              staffInSystem: s.staffInSystem, isGrandStaff: s.isGrandStaff, grid: grid, noteheads: heads)
         }
         return (staffs, log as String? ?? "")
     }

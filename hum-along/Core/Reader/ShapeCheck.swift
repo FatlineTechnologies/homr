@@ -1,0 +1,127 @@
+import Foundation
+
+/// The shape check: Hymns for Worship prints seven-shape notes, so every notehead's shape
+/// tells its scale degree (DO a triangle, RE a half-moon, MI a diamond, FA a flag, SOL round,
+/// LA square, TI a cone). homr's note reader was trained on round notes and now and then puts
+/// a note a step off (it reads the triangle DO a step low most of all). Where a note's notehead
+/// sits a step or two from where the reader put it, and the notehead's shape agrees with where
+/// it sits, the note moves there.
+///
+/// Noteheads come from the page reader (`StaffImage.noteheads`); the classifier is HOG features
+/// and an RBF support vector machine trained on Trevor's photos (`scripts/train-shapes.py`,
+/// App/Shapes/shapes.json). Left out on a photo it never saw, it named 97–98% of noteheads.
+struct ShapeCheck {
+    static let syllables = ["DO", "RE", "MI", "FA", "SOL", "LA", "TI"]
+
+    private struct File: Decodable {
+        struct Pair: Decodable { var a: Int, b: Int, rho: Double, alpha: [Double], sv: [Int] }
+        var gamma: Double
+        var classes: [Int]
+        var support_vectors: [[Float]]
+        var pairs: [Pair]
+    }
+    private let file: File
+
+    init(contentsOf url: URL) throws {
+        file = try JSONDecoder().decode(File.self, from: Data(contentsOf: url))
+    }
+
+    /// The copy in the app, if it's there.
+    static let bundled: ShapeCheck? = Bundle.main.url(forResource: "shapes", withExtension: "json")
+        .flatMap { try? ShapeCheck(contentsOf: $0) }
+
+    // MARK: Reading a shape
+
+    /// The scale degree (0 = DO … 6 = TI) of a notehead's 32 × 32 picture.
+    func degree(_ crop: [UInt8]) -> Int? {
+        guard crop.count == 32 * 32 else { return nil }
+        let x = Self.hog(crop)
+        let kernel = file.support_vectors.map { sv -> Double in
+            var d: Float = 0
+            for i in 0..<x.count { let t = sv[i] - x[i]; d += t * t }
+            return exp(-file.gamma * Double(d))
+        }
+        var votes: [Int: Int] = [:]
+        for p in file.pairs {
+            var sum = -p.rho
+            for (a, i) in zip(p.alpha, p.sv) { sum += a * kernel[i] }
+            votes[sum > 0 ? p.a : p.b, default: 0] += 1
+        }
+        let best = votes.values.max() ?? 0
+        return file.classes.first { votes[$0] == best }
+    }
+
+    /// Histograms of oriented gradients: 4 × 4 cells of 8 px, 9 unsigned bins (shared between
+    /// the two nearest), blocks of 2 × 2 cells, L2-Hys. As `hog` in scripts/train-shapes.py.
+    static func hog(_ crop: [UInt8]) -> [Float] {
+        let lo = Float(crop.min()!), hi = Float(crop.max()!), span = max(hi - lo, 1)
+        let c = crop.map { (Float($0) - lo) / span }
+        var cells = [Float](repeating: 0, count: 4 * 4 * 9)
+        for y in 0..<32 {
+            for x in 0..<32 {
+                let gx: Float = x > 0 && x < 31 ? c[y * 32 + x + 1] - c[y * 32 + x - 1] : 0
+                let gy: Float = y > 0 && y < 31 ? c[(y + 1) * 32 + x] - c[(y - 1) * 32 + x] : 0
+                let mag = (gx * gx + gy * gy).squareRoot()
+                var angle = atan2(gy, gx) * 180 / .pi + 180
+                angle = angle.truncatingRemainder(dividingBy: 180)
+                let b = angle / 20 - 0.5, f = b.rounded(.down), w1 = b - f
+                let b0 = ((Int(f) % 9) + 9) % 9, b1 = (b0 + 1) % 9
+                let cell = ((y / 8) * 4 + x / 8) * 9
+                cells[cell + b0] += mag * (1 - w1)
+                cells[cell + b1] += mag * w1
+            }
+        }
+        var out: [Float] = []
+        for by in 0..<3 {
+            for bx in 0..<3 {
+                var v: [Float] = []
+                for cy in by..<by + 2 { for cx in bx..<bx + 2 { v += cells[((cy * 4) + cx) * 9 ..< ((cy * 4) + cx) * 9 + 9] } }
+                var n = (v.reduce(0) { $0 + $1 * $1 } + 1e-6).squareRoot()
+                v = v.map { min($0 / n, 0.2) }
+                n = (v.reduce(0) { $0 + $1 * $1 } + 1e-6).squareRoot()
+                out += v.map { $0 / n }
+            }
+        }
+        return out
+    }
+
+    // MARK: Correcting notes
+
+    /// The step (as `Melody.step(pitch:)`) of a notehead: treble clef's bottom line is E4,
+    /// bass clef's G2.
+    static func step(_ head: StaffImage.Notehead, bass: Bool) -> Int {
+        let bottomLine = bass ? 18 : 30  // G2 or E4
+        return bottomLine + head.position - 1
+    }
+
+    /// The tonic's letter (C D E F G A B = 0–6) of a major key with this many fifths.
+    static func tonic(fifths: Int) -> Int { ((fifths * 4) % 7 + 7) % 7 }
+
+    /// Moves the notes of one staff onto their noteheads where shape and staff position agree.
+    /// `bassStaff`: a separate staff in bass clef. Returns how many notes moved.
+    @discardableResult
+    func correct(_ notes: inout [Melody.Note], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> Int {
+        guard !staff.noteheads.isEmpty else { return 0 }
+        let tonic = Self.tonic(fifths: fifths)
+        var moved = 0
+        for i in notes.indices {
+            guard notes[i].midi != nil, let written = notes[i].step,
+                  let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { continue }
+            let bass = !notes[i].isUpperStaff || bassStaff
+            let here = staff.noteheads.filter { ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < $0.unit }
+            let steps = here.map { Self.step($0, bass: bass) }
+            // A notehead right where the reader put the note: nothing to do.
+            guard !steps.contains(written) else { continue }
+            var best: Int?
+            for (k, s) in steps.enumerated() where abs(s - written) <= 2 {
+                if best == nil || abs(s - written) < abs(steps[best!] - written) { best = k }
+            }
+            guard let k = best, let shape = degree(here[k].crop),
+                  shape == ((steps[k] - tonic) % 7 + 7) % 7 else { continue }
+            notes[i].step = steps[k]
+            notes[i].midi = Melody.midi(step: steps[k], fifths: fifths)
+            moved += 1
+        }
+        return moved
+    }
+}
