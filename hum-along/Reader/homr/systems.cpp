@@ -531,7 +531,21 @@ std::vector<MultiStaff> repair_systems(const std::vector<MultiStaff>& input) {
     return layout ? drop_single_staff_at_end(repaired, *layout) : repaired;
 }
 
-std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& staffs) {
+std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
+    // A hymn's staffs all run (nearly) the width of the page. A "staff" under a third of the
+    // widest is a scrap of something else (on 544, lines found beside the verse numbers): left
+    // in, it paired with the first treble staff and pushed the bass staff into a system of its
+    // own, a line late.
+    double widest = 0;
+    for (auto& ms : found)
+        for (auto& s : ms.staffs) widest = std::max(widest, s->max_x - s->min_x);
+    std::vector<MultiStaff> staffs;
+    for (auto& ms : found) {
+        std::vector<StaffPtr> kept;
+        for (auto& s : ms.staffs)
+            if (s->max_x - s->min_x >= widest / 3) kept.push_back(s);
+        if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
+    }
     std::vector<MultiStaff> out;
     for (auto& ms : repair_systems(staffs)) {
         int units = 0;

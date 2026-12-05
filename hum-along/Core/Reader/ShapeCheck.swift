@@ -12,6 +12,10 @@ import Foundation
 /// App/Shapes/shapes.json). Left out on a photo it never saw, it named 97–98% of noteheads.
 struct ShapeCheck {
     static let syllables = ["DO", "RE", "MI", "FA", "SOL", "LA", "TI"]
+    /// How far across from where the reader put a note its notehead may be, in staff spaces.
+    /// The reader's point lands up to about 1.2 off (544's bass); on the answer key 1.5 fixed
+    /// one note more than 1 and 2 made two wrong moves (scripts/score-parts.py, Dec 3 2026).
+    static let reach = 1.5
 
     private struct File: Decodable {
         struct Pair: Decodable { var a: Int, b: Int, rho: Double, alpha: [Double], sv: [Int] }
@@ -108,7 +112,7 @@ struct ShapeCheck {
             guard notes[i].midi != nil, let written = notes[i].step,
                   let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { continue }
             let bass = !notes[i].isUpperStaff || bassStaff
-            let here = staff.noteheads.filter { ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < $0.unit }
+            let here = staff.noteheads.filter { ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < Self.reach * $0.unit }
             let steps = here.map { Self.step($0, bass: bass) }
             // A notehead right where the reader put the note: nothing to do.
             guard !steps.contains(written) else { continue }
