@@ -144,8 +144,7 @@ extension StaffReader {
         var all: [Melody.Note] = []
         var offset = Rational(0)
         let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
-        let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
-        for (_, system) in systems {
+        for system in pairedSystems(staves, symbols: symbols) {
             var notes: [Melody.Note] = []
             for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
                 var n = Melody.notes(symbols[staff.index]!, grandStaff: staff.isGrandStaff, staff: staff.index, key: key)
@@ -163,6 +162,29 @@ extension StaffReader {
             all += notes
         }
         return Melody.parts(all)
+    }
+
+    /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is
+    /// one system: when the page reader finds no brace or barline joining them (172 with a hand
+    /// on the page), each came out a system of its own and the tenor and bass played a line late.
+    static func pairedSystems(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [[StaffImage]] {
+        var systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
+            .map { $0.value.sorted { $0.staffInSystem < $1.staffInSystem } }
+        func lone(_ s: [StaffImage]) -> Bool { s.count == 1 && !s[0].isGrandStaff }
+        var i = 0
+        while i + 1 < systems.count {
+            let upper = systems[i], lower = systems[i + 1]
+            if lone(upper), lone(lower), !Melody.isBassClef(symbols[upper[0].index] ?? []),
+               Melody.isBassClef(symbols[lower[0].index] ?? []) {
+                var bass = lower[0]
+                bass.system = upper[0].system
+                bass.staffInSystem = upper[0].staffInSystem + 1
+                systems[i] = [upper[0], bass]
+                systems.remove(at: i + 1)
+            }
+            i += 1
+        }
+        return systems
     }
 }
 

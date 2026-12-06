@@ -532,18 +532,54 @@ std::vector<MultiStaff> repair_systems(const std::vector<MultiStaff>& input) {
 }
 
 std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
-    // A hymn's staffs all run (nearly) the width of the page. A "staff" under a third of the
-    // widest is a scrap of something else (on 544, lines found beside the verse numbers): left
-    // in, it paired with the first treble staff and pushed the bass staff into a system of its
-    // own, a line late.
+    // A hymn's staffs all run (nearly) the width of its column, and the crop starts at the
+    // hymn's pitch code, so its column is the leftmost one. What else turns up:
+    // - scraps under 60% of the column's width (on 544, lines found beside the verse numbers;
+    //   on 172, the page's top edge): left in, one paired with the first treble staff and
+    //   pushed the bass staff into a system of its own, a line late;
+    // - the facing page's staffs (172's crop takes in part of 173): left in, they interleave
+    //   with the hymn's and the parts fall apart;
+    // - a hymn staff joined across the gutter to the facing page's (172 on the phone): where
+    //   the facing page's staffs are in the picture, it is cut back to the column's right edge.
     double widest = 0;
     for (auto& ms : found)
         for (auto& s : ms.staffs) widest = std::max(widest, s->max_x - s->min_x);
+    double left = 1e300;
+    for (auto& ms : found)
+        for (auto& s : ms.staffs)
+            if (s->max_x - s->min_x >= widest / 3) left = std::min(left, s->min_x);
+    if (left == 1e300) return {};
+    std::vector<double> rights;
+    for (auto& ms : found)
+        for (auto& s : ms.staffs)
+            if (s->max_x - s->min_x >= widest / 3 && s->min_x < left + 0.1 * widest) rights.push_back(s->max_x);
+    std::sort(rights.begin(), rights.end());
+    double right = rights[rights.size() / 2];
+    double width = right - left;
+    // Only where the facing page's staffs are in the picture is there a gutter to cut at (on a
+    // whole-page photo a staff can run on to the photo's edge past the others).
+    bool facing = false;
+    for (auto& ms : found)
+        for (auto& s : ms.staffs)
+            if (s->max_x - s->min_x >= widest / 3 && s->min_x > right - 0.05 * width) facing = true;
     std::vector<MultiStaff> staffs;
     for (auto& ms : found) {
         std::vector<StaffPtr> kept;
-        for (auto& s : ms.staffs)
-            if (s->max_x - s->min_x >= widest / 3) kept.push_back(s);
+        for (auto s : ms.staffs) {
+            if (s->min_x > left + 0.1 * width) continue;  // the facing page's
+            if (facing && s->max_x > right + 0.1 * width) {  // runs on across the gutter
+                std::vector<StaffPoint> grid;
+                for (auto& p : s->grid)
+                    if (p.x <= right + 0.02 * width) grid.push_back(p);
+                if (grid.size() < 2) continue;
+                auto cut = std::make_shared<Staff>(grid);
+                cut->is_grandstaff = s->is_grandstaff;
+                for (auto& n : s->notes)
+                    if (n.box.box.center.x <= cut->max_x) cut->notes.push_back(n);
+                s = cut;
+            }
+            if (s->max_x - s->min_x >= 0.6 * width) kept.push_back(s);
+        }
         if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
     }
     std::vector<MultiStaff> out;
