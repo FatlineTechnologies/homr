@@ -58,6 +58,11 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
     cv::morphologyEx(bw, hl, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, {int(2.5 * u), 1}));
     cv::morphologyEx(bw, vl, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, {1, int(2.5 * u)}));
     cv::bitwise_and(bw, ~(hl | vl), rest);
+    // Taking out the staff lines cuts a notehead that sits on one in two (544's tenor triangle
+    // on the bass staff's top line): put back line pixels with ink just above and below.
+    cv::Mat back;
+    cv::morphologyEx(rest, back, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, int(u * 0.5) | 1}));
+    rest |= back & hl;
     int g = std::max(3, int(u * 0.25)) | 1;
     cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, g}));
     cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {g, 1}));

@@ -15,6 +15,7 @@ enum Melody {
         var y: Float = .nan      //   StaffImage.pagePoint maps it to the photo
         var staff: Int = 0       // StaffImage.index of the staff it was read from
         var step: Int? = nil     // letter and octave as written: octave × 7 + C D E F G A B (0–6)
+        var unpitched = false    // a note homr gave a rhythm but no pitch (midi is nil, yet not a rest)
         var isUpperStaff: Bool { !position.hasPrefix("lower") }
     }
 
@@ -159,7 +160,8 @@ enum Melody {
                 for (s, d) in timed {
                     let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
-                                    x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch)))
+                                    x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch),
+                                    unpitched: m == nil && !s.rhythm.hasPrefix("rest")))
                 }
                 clock.advance(timed)
             }

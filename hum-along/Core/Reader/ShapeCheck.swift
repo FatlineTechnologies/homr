@@ -108,8 +108,11 @@ struct ShapeCheck {
         guard !staff.noteheads.isEmpty else { return 0 }
         let tonic = Self.tonic(fifths: fifths)
         var moved = 0
+        for i in notes.indices where notes[i].unpitched {
+            if pitch(&notes[i], among: notes, on: staff, bassStaff: bassStaff, fifths: fifths, tonic: tonic) { moved += 1 }
+        }
         for i in notes.indices {
-            guard notes[i].midi != nil, let written = notes[i].step,
+            guard notes[i].midi != nil, !notes[i].unpitched, let written = notes[i].step,
                   let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { continue }
             let bass = !notes[i].isUpperStaff || bassStaff
             let here = staff.noteheads.filter { ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < Self.reach * $0.unit }
@@ -134,5 +137,32 @@ struct ShapeCheck {
             moved += 1
         }
         return moved
+    }
+
+    /// A note homr gave a rhythm but no pitch (544's tenor sixteenths above the bass): it takes
+    /// the notehead nearest where the reader looked, among those across from it that no other
+    /// note of its chord sits on, if that notehead's shape agrees with where it sits. Left
+    /// unpitched, the part splitter gives its part the other chord note's pitch.
+    private func pitch(_ note: inout Melody.Note, among notes: [Melody.Note], on staff: StaffImage,
+                       bassStaff: Bool, fifths: Int, tonic: Int) -> Bool {
+        guard note.y.isFinite, let at = staff.pagePoint(x: Double(note.x), y: Double(note.y)) else { return false }
+        let bass = !note.isUpperStaff || bassStaff
+        var taken = Set<Int>()
+        for other in notes where other.start == note.start && !other.unpitched {
+            if (!other.isUpperStaff || bassStaff) == bass, let s = other.step { taken.insert(s) }
+        }
+        let here = staff.noteheads.filter {
+            ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < Self.reach * $0.unit
+                && !taken.contains(Self.step($0, bass: bass))
+        }
+        guard let head = here.min(by: { abs($0.page.y - at.y) < abs($1.page.y - at.y) }),
+              abs(head.page.y - at.y) < 2 * head.unit,
+              let shape = degree(head.crop) else { return false }
+        let s = Self.step(head, bass: bass)
+        guard shape == ((s - tonic) % 7 + 7) % 7 else { return false }
+        note.step = s
+        note.midi = Melody.midi(step: s, fifths: fifths)
+        note.unpitched = false
+        return true
     }
 }
