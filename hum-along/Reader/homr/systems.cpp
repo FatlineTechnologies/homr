@@ -638,7 +638,36 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
         }
         if (!group.empty()) out.emplace_back(group, std::vector<RBox>{});
     }
-    return out;
+    // A grand staff with an odd number of lone staffs right above it and right below it joins
+    // the wrong two: on 172 (a phone scan) the brace finder took a line down the page's left
+    // edge for a brace and joined the chorus's bass to line 4's treble, leaving the chorus's
+    // treble and line 4's bass alone on either side. Its staffs go back to being lone ones,
+    // each a system of its own, for the reader to pair by their clefs.
+    std::stable_sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.staffs[0]->min_y < b.staffs[0]->min_y; });
+    std::vector<StaffPtr> seq;
+    for (auto& ms : out) seq.insert(seq.end(), ms.staffs.begin(), ms.staffs.end());
+    std::set<const Staff*> misjoined;
+    for (int i = 0; i < int(seq.size()); i++) {
+        if (!seq[i]->is_grandstaff) continue;
+        int above = 0, below = 0;
+        for (int j = i - 1; j >= 0 && !seq[j]->is_grandstaff; j--) above++;
+        for (int j = i + 1; j < int(seq.size()) && !seq[j]->is_grandstaff; j++) below++;
+        if (above % 2 == 1 && below % 2 == 1) misjoined.insert(seq[i].get());
+    }
+    if (misjoined.empty()) return out;
+    std::vector<MultiStaff> split;
+    for (auto& ms : out) {
+        std::vector<StaffPtr> kept;
+        for (auto& s : ms.staffs) {
+            auto halves = misjoined.count(s.get()) ? s->split() : std::nullopt;
+            if (!halves) { kept.push_back(s); continue; }
+            if (!kept.empty()) split.emplace_back(kept, ms.connections), kept.clear();
+            split.emplace_back(std::vector<StaffPtr>{std::make_shared<Staff>(halves->first)}, std::vector<RBox>{});
+            split.emplace_back(std::vector<StaffPtr>{std::make_shared<Staff>(halves->second)}, std::vector<RBox>{});
+        }
+        if (!kept.empty()) split.emplace_back(kept, ms.connections);
+    }
+    return split;
 }
 
 }  // namespace homr
