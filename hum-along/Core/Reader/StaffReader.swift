@@ -324,8 +324,17 @@ extension StaffReader {
             for (a, b) in zip(line, line.dropFirst()) where a < b { counts[b - a, default: 0] += 1 }
         }
         let total = counts.values.reduce(0, +)
-        guard let best = counts.max(by: { $0.value < $1.value }), best.value * 2 > total else { return nil }
-        return best.key
+        guard let best = counts.max(by: { $0.value < $1.value }) else { return nil }
+        if best.value * 2 > total { return best.key }
+        // No length most bars agree on (387 on the phone: misread lengths gave line 1 bars of
+        // 7 and 6, and a staff found twice inside line 4 bars of 2 and 3). Each line's first
+        // bar counts too, as it is usually whole, and the most common length must clearly lead
+        // the next (half again as many bars).
+        var all = counts
+        for line in bars { if let first = line.first, first > Rational(0) { all[first, default: 0] += 1 } }
+        let ranked = all.sorted { $0.value > $1.value }
+        guard let top = ranked.first, ranked.count < 2 || top.value * 2 >= ranked[1].value * 3 else { return nil }
+        return top.key
     }
 
     /// Lone staffs that are the back of the page showing through: one nearly touching another
