@@ -144,9 +144,12 @@ extension StaffReader {
         var all: [Melody.Note] = []
         var offset = Rational(0)
         let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
+        var lines: [Line] = []
         for system in pairedSystems(staves, symbols: symbols) {
             var notes: [Melody.Note] = []
+            var bars: [Rational]?
             for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
+                if bars == nil { bars = Melody.barlines(symbols[staff.index]!, grandStaff: staff.isGrandStaff) }
                 var n = Melody.notes(symbols[staff.index]!, grandStaff: staff.isGrandStaff, staff: staff.index, key: key)
                 // A separate bass staff (second in its system, or alone in bass clef, as a crop can
                 // leave it) holds the tenor and bass, never the melody.
@@ -157,11 +160,67 @@ extension StaffReader {
                 if let shapes, let key { shapes.correct(&n, on: staff, bassStaff: bassStaff, fifths: key) }
                 notes += n
             }
-            for i in notes.indices { notes[i].start = notes[i].start + offset }
+            lines.append(Line(notes: notes, bars: bars ?? []))
+        }
+        evenLineEnds(&lines)
+        for line in lines {
+            let notes = line.notes.map { n in var n = n; n.start = n.start + offset; return n }
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
         }
         return Melody.parts(all)
+    }
+
+    /// Each line's length in quarter-note beats, part by part (soprano, alto, tenor, bass), from
+    /// the whole hymn's parts: parts drifting out of step show as different lengths.
+    static func lineBeats(_ parts: Melody.Parts, _ staves: [StaffImage],
+                          symbols: [Int: [StaffSymbol]]) -> [(system: Int, kinds: String, beats: [Double])] {
+        pairedSystems(staves, symbols: symbols).map { these in
+            let ids = Set(these.map(\.index))
+            let lines = [parts.soprano, parts.alto, parts.tenor, parts.bass].map { $0.filter { ids.contains($0.staff) } }
+            let start = lines.joined().map(\.start).min() ?? Rational(0)
+            let beats = lines.map { n in ((n.map { $0.start + $0.duration }.max() ?? start) - start).double * 4 }
+            return (these[0].system, these.map { $0.isGrandStaff ? "G" : "S" }.joined(), beats)
+        }
+    }
+
+    /// One line of music: its notes and when its barlines come, timed from the line's start.
+    struct Line { var notes: [Melody.Note], bars: [Rational] }
+
+    /// homr now and then reads a line's last chord with two lengths, so the parts end the line
+    /// out of step (a 107 scan: melody and alto dotted halves, tenor and bass dotted quarters,
+    /// where all four are dotted quarters; Dec 6 2026). A bar the line's end breaks makes a whole
+    /// bar with the next line's first notes (the last line's with the first line's pickup):
+    /// where exactly one of the two lengths does that, the whole chord takes it.
+    static func evenLineEnds(_ lines: inout [Line]) {
+        guard let bar = commonBar(lines.map(\.bars)) else { return }
+        for k in lines.indices {
+            let notes = lines[k].notes
+            guard let last = notes.map(\.start).max(),
+                  let opening = lines[(k + 1) % lines.count].bars.first else { continue }
+            let chord = notes.indices.filter { notes[$0].start == last }
+            let lengths = Set(chord.map { notes[$0].duration })
+            guard lengths.count == 2 else { continue }
+            let barStart = lines[k].bars.filter { $0 <= last }.max() ?? Rational(0)
+            let fitting = lengths.filter { d in
+                let piece = last + d - barStart
+                let whole = (piece + opening) / bar
+                return !(bar < piece) && whole.den == 1 && whole.num >= 1
+            }
+            guard fitting.count == 1, let d = fitting.first else { continue }
+            for i in chord { lines[k].notes[i].duration = d }
+        }
+    }
+
+    /// The bar length most bars have (barline to barline within a line), if most agree.
+    static func commonBar(_ bars: [[Rational]]) -> Rational? {
+        var counts: [Rational: Int] = [:]
+        for line in bars {
+            for (a, b) in zip(line, line.dropFirst()) where a < b { counts[b - a, default: 0] += 1 }
+        }
+        let total = counts.values.reduce(0, +)
+        guard let best = counts.max(by: { $0.value < $1.value }), best.value * 2 > total else { return nil }
+        return best.key
     }
 
     /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is

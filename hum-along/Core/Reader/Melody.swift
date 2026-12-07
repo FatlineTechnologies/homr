@@ -129,8 +129,19 @@ enum Melody {
     /// replaces the key signatures homr read on this staff, e.g. the hymn's common key.
     static func notes(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0,
                       key: Int? = nil, spelling: Spelling = .standard) -> [Note] {
+        timed(symbols, grandStaff: grandStaff, staff: staff, key: key, spelling: spelling).notes
+    }
+
+    /// When each barline on the staff comes, timed as `notes` times the notes.
+    static func barlines(_ symbols: [StaffSymbol], grandStaff: Bool) -> [Rational] {
+        timed(symbols, grandStaff: grandStaff).bars
+    }
+
+    private static func timed(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0,
+                              key: Int? = nil, spelling: Spelling = .standard) -> (notes: [Note], bars: [Rational]) {
         let kept = grandStaff ? symbols : symbols.filter { !$0.position.hasPrefix("lower") }
         var out: [Note] = []
+        var bars: [Rational] = []
         var clock = GroupClock()
         var measureStart = Rational(0)
         var keyAlter = keyAlters(fifths: key ?? 0)
@@ -168,11 +179,12 @@ enum Melody {
             // A barline or repeat ends the measure: homr starts a new clock there.
             if group.contains(where: { $0.rhythm.contains("barline") || $0.rhythm.hasPrefix("repeat") }) {
                 measureStart = measureStart + clock.end
+                bars.append(measureStart)
                 clock = GroupClock()
                 barAlter = [:]
             }
         }
-        return out
+        return (out, bars)
     }
 
     /// homr's `sort_token_chords`: a `chord` token joins the next symbol to the previous group.
