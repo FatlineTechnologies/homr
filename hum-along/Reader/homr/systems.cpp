@@ -562,11 +562,23 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
     for (auto& ms : found)
         for (auto& s : ms.staffs)
             if (s->max_x - s->min_x >= widest / 3 && s->min_x > right - 0.05 * width) facing = true;
+    // ...or where the hymn's staffs clearly end together and one runs on well past them (208:
+    // only the facing page's edge is in the picture, too little to count as its staffs).
+    int all = 0, ending = 0;
+    for (auto& ms : found)
+        for (auto& s : ms.staffs)
+            if (s->max_x - s->min_x >= widest / 3 && s->min_x < left + 0.5 * width) {
+                all++;
+                if (std::abs(s->max_x - right) < 0.03 * width) ending++;
+            }
+    if (all >= 3 && ending * 3 >= all * 2) facing = true;
     std::vector<MultiStaff> staffs;
     for (auto& ms : found) {
         std::vector<StaffPtr> kept;
         for (auto s : ms.staffs) {
-            if (s->min_x > left + 0.1 * width) continue;  // the facing page's
+            // The facing page's starts past the column's middle (201's last bass staff starts
+            // 12% in, where its lines fade, and is the hymn's).
+            if (s->min_x > left + 0.5 * width) continue;
             if (facing && s->max_x > right + 0.1 * width) {  // runs on across the gutter
                 std::vector<StaffPoint> grid;
                 for (auto& p : s->grid)
@@ -582,8 +594,30 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
         }
         if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
     }
-    std::vector<MultiStaff> out;
+    // Two staffs found apart that repair_systems joins into a grand staff are left apart: it
+    // pairs by the gaps between staffs, and a hymn's lyrics sit between its treble and bass,
+    // so on 384 it joined line 1's bass to line 2's treble. The reader pairs lone staffs by
+    // their clefs (StaffReader.pairedSystems).
+    std::set<const Staff*> given;
+    for (auto& ms : staffs)
+        for (auto& st : ms.staffs) given.insert(st.get());
+    std::vector<MultiStaff> repaired;
     for (auto& ms : repair_systems(staffs)) {
+        std::vector<StaffPtr> kept;
+        for (auto& st : ms.staffs) {
+            if (given.count(st.get()) || !st->is_grandstaff) { kept.push_back(st); continue; }
+            // A grand staff made here: its staffs as found, each a system of its own.
+            if (!kept.empty()) repaired.emplace_back(kept, ms.connections), kept.clear();
+            for (auto& m : staffs)
+                for (auto& part : m.staffs)
+                    if (!part->is_grandstaff && (part->min_y + part->max_y) / 2 > st->min_y &&
+                        (part->min_y + part->max_y) / 2 < st->max_y)
+                        repaired.emplace_back(std::vector<StaffPtr>{part}, std::vector<RBox>{});
+        }
+        if (!kept.empty()) repaired.emplace_back(kept, ms.connections);
+    }
+    std::vector<MultiStaff> out;
+    for (auto& ms : repaired) {
         int units = 0;
         for (auto& s : ms.staffs) units += s->is_grandstaff ? 2 : 1;
         if (units <= 2) {

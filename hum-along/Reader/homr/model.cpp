@@ -185,6 +185,11 @@ MultiStaff MultiStaff::create_grandstaffs(const std::vector<RBox>& brace_dot) co
         const Staff* above = i > 0 ? staffs[i - 1].get() : nullptr;
         const Staff* below = i + 2 < int(staffs.size()) ? staffs[i + 2].get() : nullptr;
         if (brace_dot.empty()) throw std::runtime_error("max() arg is an empty sequence");
+        // Hum Along: a grand staff keeps only where both staffs run (Staff::merge), so a scrap
+        // paired with a whole staff cuts it down to the scrap. On 369 the stacked verse numbers
+        // left of line 1 read as a scrap of staff and took the bass staff with them.
+        double wa = staffs[i]->max_x - staffs[i]->min_x, wb = staffs[i + 1]->max_x - staffs[i + 1]->min_x;
+        if (std::min(wa, wb) < 0.5 * std::max(wa, wb)) continue;
         double best = -1e300;
         for (auto& s : brace_dot) best = std::max(best, score_brace(s, *staffs[i], *staffs[i + 1], above, below));
         if (best > 0) scores.push_back({i, best});

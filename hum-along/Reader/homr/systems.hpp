@@ -17,8 +17,8 @@ std::vector<MultiStaff> detect_staffs_in_image(const Predictions& p);
 
 std::vector<MultiStaff> repair_systems(const std::vector<MultiStaff>& staffs);
 /// A hymn system is at most a treble and a bass staff: splits larger groups top to bottom.
-/// Dropped first: staffs under 60% of the widest one's width (scraps, not staffs) and staffs
-/// outside the leftmost column (the facing page's).
+/// Dropped first: staffs that start past the middle of the leftmost column (the facing page's)
+/// and staffs under 60% of that column's width (scraps, not staffs).
 std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& staffs);
 
 }  // namespace homr

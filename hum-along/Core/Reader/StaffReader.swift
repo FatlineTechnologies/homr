@@ -122,6 +122,97 @@ extension StaffReader {
     /// One staff from the page reader.
     func read(_ staff: StaffImage) throws -> [StaffSymbol] { try read(pixels: staff.pixels) }
 
+    /// Hymns for Worship has no C clefs: a C clef is a misread one, faint or cut at the photo's
+    /// edge. Where the staff is alone in its line right under a lone treble staff, it is that
+    /// line's bass staff (201's and 555's read as alto clefs); elsewhere it is left as read
+    /// (427's bottom treble staff, cut by the photo, read as a tenor clef).
+    static func hymnClefs(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [Int: [StaffSymbol]] {
+        var out = symbols
+        let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }.map(\.value)
+        func lone(_ s: [StaffImage]) -> Bool { s.count == 1 && !s[0].isGrandStaff }
+        func clef(_ s: StaffImage) -> String? { symbols[s.index]?.first { $0.rhythm.hasPrefix("clef_") }?.rhythm }
+        for (upper, lower) in zip(systems, systems.dropFirst()) where lone(upper) && lone(lower) {
+            if clef(upper[0]) == "clef_G2", clef(lower[0])?.hasPrefix("clef_C") == true, let read = symbols[lower[0].index] {
+                out[lower[0].index] = bassForCClefs(read)
+            }
+        }
+        return out
+    }
+
+    /// Whole notes read for hollow half notes: on 555 a line of 3/4 came out with bars of five
+    /// beats (whole note and quarter), the bass under it in step at three. In a bar longer than
+    /// the hymn's usual bar (`commonBar`, from every staff's barlines) the whole notes become
+    /// dotted halves or halves, whichever makes the bar exactly that long.
+    static func fittedBars(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [Int: [StaffSymbol]] {
+        let bars = staves.compactMap { s in symbols[s.index].map { Melody.barlines($0, grandStaff: s.isGrandStaff) } }
+        guard let bar = commonBar(bars) else { return symbols }
+        var out = symbols
+        for s in staves {
+            if let read = symbols[s.index] { out[s.index] = fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar) }
+        }
+        return out
+    }
+
+    static func fitWholeNotes(_ symbols: [StaffSymbol], grandStaff: Bool, bar: Rational) -> [StaffSymbol] {
+        var out = symbols
+        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard var now = lengths(out) else { return symbols }
+        for k in cuts.indices where bar < now[k] {
+            let range = (k == 0 ? 0 : cuts[k - 1] + 1) ..< cuts[k]
+            guard range.contains(where: { out[$0].rhythm.hasPrefix("note_1") }) else { continue }
+            for shorter in ["note_2.", "note_2"] {
+                var t = out
+                for i in range where t[i].rhythm == "note_1" || t[i].rhythm == "note_1." {
+                    t[i].rhythm = shorter
+                }
+                if let l = lengths(t), l[k] == bar { out = t; now = l; break }
+            }
+        }
+        return out
+    }
+
+    /// A staff read with a C clef, as a bass staff: its notes were read against the C clef, so
+    /// they move down to where they sit in a bass clef (alto clef's bottom line is F3, tenor
+    /// clef's D3, bass clef's G2), spelled in the staff's key.
+    static func bassForCClefs(_ symbols: [StaffSymbol]) -> [StaffSymbol] {
+        // A grand staff's second clef (joined by "chord") is its lower staff's.
+        var shift: [String: Int] = [:], half = "upper", key = 0
+        var out = symbols
+        for (i, s) in symbols.enumerated() where s.rhythm.hasPrefix("clef_") {
+            if i > 0, symbols[i - 1].rhythm == "chord" { half = "lower" }
+            let delta = ["clef_C3": -6, "clef_C4": -4][s.rhythm]
+            if let delta {
+                shift[half] = delta
+                out[i].rhythm = "clef_F4"
+            }
+        }
+        guard !shift.isEmpty else { return symbols }
+        if let k = symbols.lazy.compactMap({ s in
+            s.rhythm.hasPrefix("keySignature_") ? Int(s.rhythm.dropFirst("keySignature_".count)) : nil }).first { key = k }
+        let alters = Melody.keyAlters(fifths: key)
+        let letters: [Character] = ["C", "D", "E", "F", "G", "A", "B"]
+        for i in out.indices where out[i].rhythm.hasPrefix("note") {
+            let p = out[i]
+            guard let delta = shift[p.position.hasPrefix("lower") ? "lower" : "upper"],
+                  let step = Melody.step(pitch: p.pitch) else { continue }
+            let old = p.pitch.first.flatMap { alters[$0] }
+            let moved = step + delta, letter = letters[((moved % 7) + 7) % 7]
+            out[i].pitch = "\(letter)\(Int((Double(moved) / 7).rounded(.down)))"
+            // An accidental the key gave the old letter is the key's: give the new letter its own.
+            if p.lift == "_" || Melody.liftAlter[p.lift] == old {
+                let a = alters[letter] ?? 0
+                out[i].lift = a < 0 ? "b" : a > 0 ? "#" : "_"
+                out[i].liftOdds = nil
+            }
+        }
+        return out
+    }
+
     /// A whole hymn: its staves (from the page reader, any order) → soprano, alto, tenor and
     /// bass, one line each, systems joined end to end in time. Hymn layouts:
     /// a grand staff (both hands in one staff image); a treble and a bass staff (the bass
@@ -141,6 +232,7 @@ extension StaffReader {
     /// `readHymn` after the reading: `symbols` holds each staff's, by `StaffImage.index`.
     static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
                       shapes: ShapeCheck? = nil) -> Melody.Parts {
+        let symbols = fittedBars(staves, symbols: hymnClefs(staves, symbols: symbols))
         var all: [Melody.Note] = []
         var offset = Rational(0)
         let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
@@ -184,6 +276,19 @@ extension StaffReader {
         }
     }
 
+    /// The hymn's meter from its barlines: the bar length most bars have, and the pickup (how far
+    /// into the first line its first barline comes, if that's less than a bar).
+    static func meter(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> Meter? {
+        let symbols = fittedBars(staves, symbols: hymnClefs(staves, symbols: symbols))
+        let bars = pairedSystems(staves, symbols: symbols).compactMap { system in
+            system.min(by: { $0.staffInSystem < $1.staffInSystem })
+                .map { Melody.barlines(symbols[$0.index]!, grandStaff: $0.isGrandStaff) }
+        }
+        guard let bar = commonBar(bars) else { return nil }
+        let first = bars.first?.first ?? bar
+        return Meter(bar: bar.double * 4, pickup: first < bar ? first.double * 4 : 0)
+    }
+
     /// One line of music: its notes and when its barlines come, timed from the line's start.
     struct Line { var notes: [Melody.Note], bars: [Rational] }
 
@@ -223,10 +328,40 @@ extension StaffReader {
         return best.key
     }
 
+    /// Lone staffs that are the back of the page showing through: one nearly touching another
+    /// staff (middle lines under 7 line spacings apart, where real staffs leave room for the
+    /// words: 7.7 at the least on Trevor's photos, show-through 5.8 to 6.1) with more notes than
+    /// it. On 525 one sat under a bass staff and read as its stems; on 200 one sat under a
+    /// treble staff, read as a C clef and was paired with the treble in place of the bass.
+    static func throughThePage(_ staves: [StaffImage], notes: (StaffImage) -> Int?) -> [Int] {
+        // The middle line's height and the line spacing, from the noteheads (position 5 is the
+        // middle line; each position is half a spacing).
+        func middle(_ s: StaffImage) -> (y: Double, unit: Double)? {
+            guard !s.isGrandStaff, !s.noteheads.isEmpty else { return nil }
+            let ys = s.noteheads.map { Double($0.page.y) + Double($0.position - 5) * $0.unit / 2 }.sorted()
+            let units = s.noteheads.map(\.unit).sorted()
+            return (ys[ys.count / 2], units[units.count / 2])
+        }
+        let placed = staves.compactMap { s in middle(s).map { (s, $0) } }.sorted { $0.1.y < $1.1.y }
+        var out: [Int] = []
+        for (a, b) in zip(placed, placed.dropFirst()) where b.1.y - a.1.y < 7 * min(a.1.unit, b.1.unit) {
+            let (na, nb) = (notes(a.0) ?? 0, notes(b.0) ?? 0)
+            if na != nb { out.append(na < nb ? a.0.index : b.0.index) }
+        }
+        return out
+    }
+
     /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is
     /// one system: when the page reader finds no brace or barline joining them (172 with a hand
     /// on the page), each came out a system of its own and the tenor and bass played a line late.
     static func pairedSystems(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [[StaffImage]] {
+        // A staff with no notes is left out: on 172 the print showing through from the page's
+        // back, between the chorus's treble and bass staffs, read as a staff of whole rests and
+        // kept them apart. (A part resting a whole line has nothing to hum either.)
+        func notes(_ s: StaffImage) -> Int? { symbols[s.index].map { $0.filter { $0.rhythm.hasPrefix("note") }.count } }
+        let showThrough = Set(throughThePage(staves, notes: notes))
+        let staves = staves.filter { s in !showThrough.contains(s.index) && (notes(s) ?? 1) > 0 }
+        let symbols = hymnClefs(staves, symbols: symbols)
         var systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
             .map { $0.value.sorted { $0.staffInSystem < $1.staffInSystem } }
         func lone(_ s: [StaffImage]) -> Bool { s.count == 1 && !s[0].isGrandStaff }

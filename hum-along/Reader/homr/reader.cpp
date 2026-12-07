@@ -120,6 +120,10 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     auto multi = detect_staffs_in_image(p);
     log << "detected systems:";
     for (auto& m : multi) log << " " << m.staffs.size();
+    for (auto& m : multi)
+        for (auto& s : m.staffs)
+            log << "\n  " << (s->is_grandstaff ? "grand staff" : "staff") << " x " << int(s->min_x) << "-" << int(s->max_x)
+                << " y " << int(s->min_y) << "-" << int(s->max_y);
     auto rows = hymn_systems(multi);
     log << "\nhymn systems:";
     for (auto& m : rows) {

@@ -16,6 +16,11 @@ enum Melody {
         var staff: Int = 0       // StaffImage.index of the staff it was read from
         var step: Int? = nil     // letter and octave as written: octave × 7 + C D E F G A B (0–6)
         var unpitched = false    // a note homr gave a rhythm but no pitch (midi is nil, yet not a rest)
+        var slur = "."           // homr's slur mark: slurStart, slurStop, slurStart_slurStop or none
+        /// A tie from this note: homr reads ties as slurs, so a slur to the same pitch.
+        func tied(to next: Note) -> Bool {
+            slur.hasPrefix("slurStart") && next.slur.hasSuffix("slurStop") && midi != nil && midi == next.midi
+        }
         var isUpperStaff: Bool { !position.hasPrefix("lower") }
     }
 
@@ -144,6 +149,8 @@ enum Melody {
         var bars: [Rational] = []
         var clock = GroupClock()
         var measureStart = Rational(0)
+        var lastIn: [String: [Int]] = [:]   // voice position -> its latest group's notes in `out`
+        var chordEnds: [[Rational]] = []  // per `out` note: when each note of its chord ends
         var keyAlter = keyAlters(fifths: key ?? 0)
         var barAlter: [String: Int] = [:]   // "B4" -> semitones, from accidentals earlier in the bar
         func alter(_ s: StaffSymbol) -> Int? {
@@ -168,11 +175,26 @@ enum Melody {
             }
             if !timed.isEmpty {
                 clock.waitForVoices(timed)
+                // A voice falling silent with no rest printed, while a note of its own chord still
+                // sounds, is a misread length: on 525 the soprano's half note read as a quarter
+                // while the tenor and bass under it read as halves, and the soprano went quiet
+                // for a beat. Hold the note on to where its voice comes back in, if at least half
+                // its chord is held that long (on 495 the one long note, a tenor quarter read as
+                // dotted, was the misread one).
+                let now = measureStart + clock.time
+                for i in Set(timed.flatMap { lastIn[$0.0.position] ?? [] }) where out[i].midi != nil {
+                    let held = chordEnds[i].filter { $0 >= now }.count
+                    if out[i].start + out[i].duration < now, held * 2 >= chordEnds[i].count { out[i].duration = now - out[i].start }
+                }
+                let ends = timed.map { now + $0.1 }
+                for p in Set(timed.map(\.0.position)) { lastIn[p] = [] }
                 for (s, d) in timed {
+                    lastIn[s.position, default: []].append(out.count)
+                    chordEnds.append(ends)
                     let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
                                     x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch),
-                                    unpitched: m == nil && !s.rhythm.hasPrefix("rest")))
+                                    unpitched: m == nil && !s.rhythm.hasPrefix("rest"), slur: s.slur))
                 }
                 clock.advance(timed)
             }
@@ -253,6 +275,13 @@ enum Melody {
         }
         return p
     }
+}
+
+/// A hymn's bar length and pickup in quarter-note beats, from where the music reader found the
+/// barlines. The pitch code's beat count can't give these: it doesn't say which note gets the beat.
+struct Meter: Codable, Equatable {
+    var bar: Double
+    var pickup: Double
 }
 
 /// An exact fraction, for note times (triplets don't fit in binary floating point).
