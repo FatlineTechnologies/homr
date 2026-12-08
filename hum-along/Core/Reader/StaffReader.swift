@@ -360,6 +360,26 @@ extension StaffReader {
         return out
     }
 
+    /// Lone staffs printed too pale to be the page's own: the back of the page showing through,
+    /// found between two grand staffs, where `throughThePage` doesn't look (phone scans of 216
+    /// and 420, which read as a line of their own and left the parts lines apart). The darkest
+    /// ink (1st percentile) of the page's own staffs is 75 or darker on every test photo; these
+    /// are 130 to 156.
+    static func faint(_ staves: [StaffImage]) -> [Int] {
+        func ink(_ s: StaffImage) -> Int {
+            var counts = [Int](repeating: 0, count: 256)
+            for p in s.pixels { counts[Int(p)] += 1 }
+            var seen = 0
+            for v in 0..<256 { seen += counts[v]; if seen * 100 >= s.pixels.count { return v } }
+            return 255
+        }
+        let inks = staves.map { ($0, ink($0)) }
+        let sorted = inks.map(\.1).sorted()
+        guard !sorted.isEmpty else { return [] }
+        let median = sorted[sorted.count / 2]
+        return inks.filter { s, v in !s.isGrandStaff && v > 100 && v > 2 * median }.map { $0.0.index }
+    }
+
     /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is
     /// one system: when the page reader finds no brace or barline joining them (172 with a hand
     /// on the page), each came out a system of its own and the tenor and bass played a line late.
@@ -368,7 +388,7 @@ extension StaffReader {
         // back, between the chorus's treble and bass staffs, read as a staff of whole rests and
         // kept them apart. (A part resting a whole line has nothing to hum either.)
         func notes(_ s: StaffImage) -> Int? { symbols[s.index].map { $0.filter { $0.rhythm.hasPrefix("note") }.count } }
-        let showThrough = Set(throughThePage(staves, notes: notes))
+        let showThrough = Set(throughThePage(staves, notes: notes)).union(faint(staves))
         let staves = staves.filter { s in !showThrough.contains(s.index) && (notes(s) ?? 1) > 0 }
         let symbols = hymnClefs(staves, symbols: symbols)
         var systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
