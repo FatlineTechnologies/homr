@@ -173,9 +173,13 @@ struct ShapeCheck {
                       !(noteLength < restLength),
                       let at = staff.pagePoint(x: Double(symbols[p].x), y: Double(symbols[p].y)) else { continue }
                 let above = !rest.position.hasSuffix("2")
+                // Beside the neighbour, or beside the rest itself (the reader can put a note of a
+                // chord a couple of spaces off: `StaffReader.splitChord`'s rest sits with the chord).
+                let own = staff.pagePoint(x: Double(rest.x), y: Double(rest.y))
                 let heads = staff.noteheads.filter { h in
                     let s = Self.step(h, bass: bass)
-                    return (h.lower || bassStaff) == bass && abs(h.page.x - at.x) < Self.reach * h.unit
+                    let near = abs(h.page.x - at.x) < Self.reach * h.unit || own.map { abs(h.page.x - $0.x) < Self.reach * h.unit } == true
+                    return (h.lower || bassStaff) == bass && near
                         && (-2...12).contains(h.position) && (above ? s > highest : s < lowest)
                 }
                 guard let head = heads.min(by: { abs(Self.step($0, bass: bass) - (above ? highest : lowest))

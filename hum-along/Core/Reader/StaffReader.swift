@@ -164,13 +164,18 @@ extension StaffReader {
     static func fitShortBars(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
         let grandStaff = staff.isGrandStaff
         var out = symbols
-        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func barCuts(_ s: [StaffSymbol]) -> [Int] {
+            s.indices.filter { s[$0].rhythm.contains("barline") || s[$0].rhythm.hasPrefix("repeat") }
+        }
+        var cuts = barCuts(out)
         func lengths(_ s: [StaffSymbol]) -> [Rational]? {
             let ends = Melody.barlines(s, grandStaff: grandStaff)
             guard ends.count == cuts.count else { return nil }
             return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
         }
         guard var now = lengths(out) else { return symbols }
+        let units = staff.noteheads.map(\.unit).sorted()
+        let unit = units.isEmpty ? nil : units[units.count / 2]
         let longer: [String: [String]] = ["note_16": ["note_8", "note_4"], "note_16.": ["note_8", "note_4"],
                                           "note_8": ["note_4"], "note_4": ["note_2"], "note_4.": ["note_2."]]
         let needsHollow: Set<String> = ["note_4", "note_4."]
@@ -206,9 +211,63 @@ extension StaffReader {
                     }
                 }
             }
-            if fits.count == 1, let l = lengths(fits[0]) { out = fits[0]; now = l }
+            // A chord that is two: on a 387 phone scan the melody's G, slurred from the note
+            // before, was read in one chord with the next beat's alto and bass, and the melody's F
+            // over them was lost, so the bar came up a beat short (Dec 7 2026). The voice whose
+            // notes stand furthest left of the rest of the chord, more than 1.5 staff spaces,
+            // becomes a chord of its own, and gets a rest in the chord after it, where
+            // `ShapeCheck.notesForRests` then looks for its note.
+            if let unit {
+                for (g, group) in groups.enumerated() {
+                    if let t = splitChord(group, after: g > 0 ? groups[g - 1] : nil, in: out, on: staff, unit: unit),
+                       let l = lengths(t), l[k] == bar { fits.append(t) }
+                }
+            }
+            if fits.count == 1, let l = lengths(fits[0]) { out = fits[0]; now = l; cuts = barCuts(out) }
         }
         return out
+    }
+
+    /// `fitShortBars`' chord split: `group` (indices into `symbols`, as `Melody.chords` groups
+    /// them; `previous`, the chord before it in the bar) as two chords, or nil if no one voice
+    /// stands apart. The voice that moves shares its half of the staff with another voice of the
+    /// chord (whose note `ShapeCheck.notesForRests` goes by), and its notehead stands clear of
+    /// both chords: on 1772, where the bar runs off the photo, a bass note read far left of its
+    /// chord had its head under the chord before.
+    static func splitChord(_ group: [Int], after previous: [Int]?, in symbols: [StaffSymbol], on staff: StaffImage,
+                           unit: Double) -> [StaffSymbol]? {
+        let members = group.filter { symbols[$0].rhythm.hasPrefix("note") || symbols[$0].rhythm.hasPrefix("rest") }
+        guard Set(members.map { symbols[$0].position }).count >= 2, let lo = group.min(), let hi = group.max(),
+              let join = (lo...hi).first(where: { symbols[$0].rhythm == "chord" }).map({ symbols[$0] }) else { return nil }
+        func pageX(_ i: Int) -> Double? { staff.pagePoint(x: Double(symbols[i].x), y: Double(symbols[i].y)).map { Double($0.x) } }
+        func median(_ v: [Double]) -> Double? { v.isEmpty ? nil : v.sorted()[v.count / 2] }
+        var best: (mine: [Int], others: [Int], gap: Double)?
+        for voice in Set(members.map { symbols[$0].position }) {
+            let mine = members.filter { symbols[$0].position == voice }, others = members.filter { symbols[$0].position != voice }
+            func half(_ i: Int) -> Bool { !staff.isGrandStaff || symbols[i].position.hasPrefix("lower") }
+            guard mine.allSatisfy({ symbols[$0].rhythm.hasPrefix("note") }), Set(mine.map { symbols[$0].rhythm }).count == 1,
+                  others.contains(where: { half($0) == half(mine[0]) && symbols[$0].rhythm.hasPrefix("note") }),
+                  let right = mine.compactMap(pageX).max(), let middle = median(others.compactMap(pageX)) else { continue }
+            if best == nil || middle - right > best!.gap { best = (mine, others, middle - right) }
+        }
+        // Its notehead too (the reader's x for a treble and a bass note of one chord can sit apart).
+        guard let b = best, b.gap > 1.5 * unit, let x = median(b.others.map { Double(symbols[$0].x) }),
+              let right = b.mine.compactMap(pageX).max(), let middle = median(b.others.compactMap(pageX)) else { return nil }
+        let lower = staff.isGrandStaff && symbols[b.mine[0]].position.hasPrefix("lower")
+        guard let head = staff.noteheads.filter({ $0.lower == lower && abs($0.page.x - right) < 1.5 * unit })
+                .min(by: { abs($0.page.x - right) < abs($1.page.x - right) }),
+              middle - head.page.x > 1.5 * unit else { return nil }
+        if let previous, let before = median(previous.filter { symbols[$0].rhythm.hasPrefix("note") }.compactMap(pageX)),
+           head.page.x - before < 1.5 * unit { return nil }
+        var rest = symbols[b.mine[0]]
+        rest.rhythm = "rest" + rest.rhythm.dropFirst("note".count)
+        rest.pitch = "_"; rest.lift = "_"; rest.liftOdds = nil; rest.slur = "_"
+        rest.x = Float(x)
+        func chord(_ items: [StaffSymbol]) -> [StaffSymbol] {
+            items.enumerated().flatMap { $0.offset == 0 ? [$0.element] : [join, $0.element] }
+        }
+        return Array(symbols[..<lo]) + chord(b.mine.map { symbols[$0] }) + chord(b.others.map { symbols[$0] } + [rest])
+            + Array(symbols[(hi + 1)...])
     }
 
     static func fitWholeNotes(_ symbols: [StaffSymbol], grandStaff: Bool, bar: Rational) -> [StaffSymbol] {
@@ -299,6 +358,13 @@ extension StaffReader {
             }
         }
         symbols = fittedBars(staves, symbols: symbols)
+        // Again, for the rests a chord split left (`splitChord`).
+        if let shapes, let key {
+            for staff in staves {
+                guard let read = symbols[staff.index] else { continue }
+                symbols[staff.index] = shapes.notesForRests(read, on: staff, bassStaff: Self.bassStaff(staff, read), fifths: key)
+            }
+        }
         var all: [Melody.Note] = []
         var offset = Rational(0)
         var lines: [Line] = []
