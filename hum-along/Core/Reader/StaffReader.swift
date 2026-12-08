@@ -149,7 +149,8 @@ extension StaffReader {
         var out = symbols
         for s in staves {
             if let read = symbols[s.index] {
-                out[s.index] = fitShortBars(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+                let long = fitLongBars(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+                out[s.index] = fitShortBars(long, on: s, bar: bar)
             }
         }
         return out
@@ -176,7 +177,7 @@ extension StaffReader {
         guard var now = lengths(out) else { return symbols }
         let units = staff.noteheads.map(\.unit).sorted()
         let unit = units.isEmpty ? nil : units[units.count / 2]
-        let longer: [String: [String]] = ["note_16": ["note_8", "note_4"], "note_16.": ["note_8", "note_4"],
+        let longer: [String: [String]] = ["note_16": ["note_8", "note_4"], "note_16.": ["note_8", "note_4"], "note_8.": ["note_4."],
                                           "note_8": ["note_4"], "note_4": ["note_2"], "note_4.": ["note_2."]]
         let needsHollow: Set<String> = ["note_4", "note_4."]
         // The noteheads on the staff across from the notes (the reader's point for a note can sit
@@ -199,9 +200,13 @@ extension StaffReader {
                 joining = false
             }
             var fits: [[StaffSymbol]] = []
-            for group in groups {
+            for (g, group) in groups.enumerated() {
                 for from in Set(group.map { out[$0].rhythm }) {
                     guard let targets = longer[from] else { continue }
+                    // An eighth after a dotted quarter is the pair's own (on 172's line 2 bass the
+                    // short bar's misread eighth was the FA-flag quarter after it).
+                    if from == "note_8", g > 0, groups[g - 1].allSatisfy({ !out[$0].rhythm.hasPrefix("note") || out[$0].rhythm == "note_4." }),
+                       groups[g - 1].contains(where: { out[$0].rhythm == "note_4." }) { continue }
                     let these = group.filter { out[$0].rhythm == from }
                     if needsHollow.contains(from), !hollow(these.map { out[$0] }) { continue }
                     for to in targets {
@@ -268,6 +273,56 @@ extension StaffReader {
         }
         return Array(symbols[..<lo]) + chord(b.mine.map { symbols[$0] }) + chord(b.others.map { symbols[$0] } + [rest])
             + Array(symbols[(hi + 1)...])
+    }
+
+    /// Rests the page doesn't have: on a 172 phone scan line 4's bass read a dotted-half and a
+    /// half rest inside chords of notes, and both bars came out long (Dec 8 2026). In a bar
+    /// between two barlines longer than the hymn's bar, a rest in a chord with a note goes if it is the one rest whose
+    /// going makes the bar whole, or short by what `fitShortBars` then makes up (on 172 a
+    /// notelength misread in the same bar: a dotted quarter as a dotted eighth, a quarter as an
+    /// eighth).
+    static func fitLongBars(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
+        let grandStaff = staff.isGrandStaff
+        var out = symbols
+        func barCuts(_ s: [StaffSymbol]) -> [Int] {
+            s.indices.filter { s[$0].rhythm.contains("barline") || s[$0].rhythm.hasPrefix("repeat") }
+        }
+        var cuts = barCuts(out)
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard var now = lengths(out) else { return symbols }
+        for k in cuts.indices.dropFirst() where bar < now[k] {
+            var fits: [[StaffSymbol]] = []
+            // Only a rest in a chord with a note: on 1872 a lone eighth rest was the bass's pickup
+            // note, its bar long because the barline after it was missed.
+            var groups: [[Int]] = []
+            var joining = false
+            for i in cuts[k - 1] + 1 ..< cuts[k] {
+                if out[i].rhythm == "chord" { joining = true; continue }
+                if joining, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+                joining = false
+            }
+            let inChords = groups.filter { g in g.contains { out[$0].rhythm.hasPrefix("note") } }
+                .flatMap { $0 }.filter { out[$0].rhythm.hasPrefix("rest") }
+            for i in inChords {
+                var t = out
+                // With the chord token that joins it to its chord.
+                if i > 0, t[i - 1].rhythm == "chord" { t.removeSubrange(i - 1 ... i) }
+                else if i + 1 < t.count, t[i + 1].rhythm == "chord" { t.removeSubrange(i ... i + 1) }
+                else { t.remove(at: i) }
+                guard let l = lengths(t) else { continue }
+                if l[k] == bar { fits.append(t); continue }
+                if l[k] < bar {
+                    let f = fitShortBars(t, on: staff, bar: bar)
+                    if let m = lengths(f), m[k] == bar { fits.append(f) }
+                }
+            }
+            if fits.count == 1, let l = lengths(fits[0]) { out = fits[0]; now = l; cuts = barCuts(out) }
+        }
+        return out
     }
 
     static func fitWholeNotes(_ symbols: [StaffSymbol], grandStaff: Bool, bar: Rational) -> [StaffSymbol] {
@@ -383,7 +438,14 @@ extension StaffReader {
             }
             lines.append(Line(notes: notes, bars: bars ?? []))
         }
-        evenLineEnds(&lines)
+        evenLineEnds(&lines) { note in
+            guard let staff = staves.first(where: { $0.index == note.staff }),
+                  let at = staff.pagePoint(x: Double(note.x), y: Double(note.y)) else { return false }
+            let lower = staff.isGrandStaff && !note.isUpperStaff
+            let heads = staff.noteheads.filter { $0.lower == lower && abs($0.page.x - at.x) < $0.unit
+                && abs($0.page.y - at.y) < 2 * $0.unit && (-2...12).contains($0.position) }
+            return !heads.isEmpty && heads.allSatisfy(\.looksHollow)
+        }
         for line in lines {
             let notes = line.notes.map { n in var n = n; n.start = n.start + offset; return n }
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
@@ -432,7 +494,12 @@ extension StaffReader {
     /// where all four are dotted quarters; Dec 6 2026). A bar the line's end breaks makes a whole
     /// bar with the next line's first notes (the last line's with the first line's pickup):
     /// where exactly one of the two lengths does that, the whole chord takes it.
-    static func evenLineEnds(_ lines: inout [Line]) {
+    ///
+    /// Before that, a lone note of one length among two or more of the other takes theirs (172's
+    /// line 2 alto, a half read as a whole under the melody's half, which fitted trivially as the
+    /// next line opens on a whole bar); and where neither or both fit, quarters whose noteheads
+    /// look hollow (`hollow`) take a half (172's line 4 bass, Dec 8 2026).
+    static func evenLineEnds(_ lines: inout [Line], hollow: (Melody.Note) -> Bool = { _ in false }) {
         guard let bar = commonBar(lines.map(\.bars)) else { return }
         for k in lines.indices {
             let notes = lines[k].notes
@@ -447,7 +514,24 @@ extension StaffReader {
                 let whole = (piece + opening) / bar
                 return !(bar < piece) && whole.den == 1 && whole.num >= 1
             }
-            guard fitting.count == 1, let d = fitting.first else { continue }
+            // A lone note of one length among two or more of the other first: a whole bar fits
+            // trivially when the next line opens on one (172's line 2 alto whole).
+            let by = Dictionary(grouping: chord, by: { notes[$0].duration })
+            var d: Rational?
+            if let lone = by.first(where: { $0.value.count == 1 }), let other = by.first(where: { $0.key != lone.key }),
+               other.value.count >= 2 {
+                d = other.key
+            } else if fitting.count == 1 {
+                d = fitting.first
+            }
+            if d == nil {
+                if let short = lengths.min(), let long = lengths.max(), long == short + short,
+                          short == Rational(1, 4) || short == Rational(3, 8),
+                          by[short]!.allSatisfy({ hollow(notes[$0]) }) {
+                    d = long
+                }
+            }
+            guard let d else { continue }
             for i in chord { lines[k].notes[i].duration = d }
         }
     }
