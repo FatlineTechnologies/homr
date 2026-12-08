@@ -190,6 +190,15 @@ MultiStaff MultiStaff::create_grandstaffs(const std::vector<RBox>& brace_dot) co
         // left of line 1 read as a scrap of staff and took the bass staff with them.
         double wa = staffs[i]->max_x - staffs[i]->min_x, wb = staffs[i + 1]->max_x - staffs[i + 1]->min_x;
         if (std::min(wa, wb) < 0.5 * std::max(wa, wb)) continue;
+        // A grand staff's two staffs start together, at its brace. On 646 (second songbook) the
+        // back page's staff showing through under line 1's treble started halfway across, and
+        // the pair cut the treble down to its right half, too short to keep (Dec 7 2026). Not
+        // where the longer staff runs off the photo's left edge: that is the hymn's staff run
+        // together with the facing page's, and cutting it to its partner's start is right (the
+        // Dec 7 phone close-ups).
+        const Staff& wide = wa >= wb ? *staffs[i] : *staffs[i + 1];
+        const Staff& narrow = wa >= wb ? *staffs[i + 1] : *staffs[i];
+        if (wide.min_x > 2 * wide.average_unit_size && narrow.min_x - wide.min_x > 0.2 * std::max(wa, wb)) continue;
         double best = -1e300;
         for (auto& s : brace_dot) best = std::max(best, score_brace(s, *staffs[i], *staffs[i + 1], above, below));
         if (best > 0) scores.push_back({i, best});

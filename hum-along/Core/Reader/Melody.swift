@@ -134,7 +134,25 @@ enum Melody {
     /// replaces the key signatures homr read on this staff, e.g. the hymn's common key.
     static func notes(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0,
                       key: Int? = nil, spelling: Spelling = .standard) -> [Note] {
-        timed(symbols, grandStaff: grandStaff, staff: staff, key: key, spelling: spelling).notes
+        // A key signature misread: the decoder's odds for each note's flat or sharp follow the key
+        // it read, so with the wrong one they never reach `unsureThreshold`. On 622 (second
+        // songbook) it read one sharp, then none, for four flats, and every E♭, A♭, B♭ and D♭
+        // came out natural (Dec 7 2026). If the staff's key signature as read isn't the given
+        // key, a note with no lift takes the given key's signature, and so does one whose lift is
+        // only the misread key's (622's F♯s, from the one sharp it read).
+        var spelling = spelling, symbols = symbols
+        if let key, let read = symbols.lazy.compactMap({ s in
+            s.rhythm.hasPrefix("keySignature_") ? Int(s.rhythm.dropFirst("keySignature_".count)) : nil }).first, read != key {
+            spelling.remove(.keyWhenUnsure)
+            spelling.insert(.keySignature)
+            let wrong = keyAlters(fifths: read), right = keyAlters(fifths: key)
+            for i in symbols.indices where symbols[i].rhythm.hasPrefix("note") {
+                guard let letter = symbols[i].pitch.first, let a = liftAlter[symbols[i].lift], a != 0,
+                      wrong[letter] == a, right[letter] != a else { continue }
+                symbols[i].lift = "_"
+            }
+        }
+        return timed(symbols, grandStaff: grandStaff, staff: staff, key: key, spelling: spelling).notes
     }
 
     /// When each barline on the staff comes, timed as `notes` times the notes.
