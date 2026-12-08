@@ -174,6 +174,31 @@ enum Melody {
                 return (s, d)
             }
             if !timed.isEmpty {
+                // A slur's second note comes in as its first ends. On 387's "Thee" the soprano's
+                // F slurs down to E♭ while the tenor's D♭ slurs to C, and the tenor's quarter,
+                // sharing a stem with the bass's half, was read as a half: the chord waited for it
+                // and the E♭ came a beat late (Dec 7 2026). If a note of this chord ends a slur and
+                // a slur in the chord before ends now, a voice still held here ends now too: in
+                // each position the clock would wait on, the held note a half or whole step from the
+                // new one (the other half of its slur) is cut to end now. Not one on the same note:
+                // on 1865 a tenor F held under a tie was cut, and the line lost a beat.
+                let at = measureStart + clock.time
+                let slurEndsNow = lastIn.values.joined().contains { out[$0].slur.hasPrefix("slurStart") && out[$0].start + out[$0].duration == at }
+                if slurEndsNow, timed.contains(where: { $0.0.slur.hasSuffix("slurStop") }) {
+                    for p in Set(timed.map(\.0.position)) where (clock.voiceFree[p] ?? Rational(0)) > clock.time {
+                        let new = timed.filter { $0.0.position == p }.compactMap { s, _ in
+                            s.rhythm.hasPrefix("note") ? midi(pitch: s.pitch, lift: s.lift, alter: alter(s)) : nil
+                        }
+                        let held = (lastIn[p] ?? []).filter { out[$0].midi != nil && out[$0].start + out[$0].duration > at }
+                        let partner = held.compactMap { i in new.map { abs($0 - out[i].midi!) }.min().map { (i, $0) } }
+                            .filter { (1...2).contains($0.1) }.min { $0.1 < $1.1 }
+                        guard let (i, _) = partner else { continue }
+                        let oldEnd = out[i].start + out[i].duration - measureStart
+                        out[i].duration = at - out[i].start
+                        if let k = clock.sounding.firstIndex(of: oldEnd) { clock.sounding.remove(at: k) }
+                        clock.voiceFree[p] = clock.time  // the other voice held here doesn't hold this one up
+                    }
+                }
                 clock.waitForVoices(timed)
                 // A voice falling silent with no rest printed, while a note of its own chord still
                 // sounds, is a misread length: on 525 the soprano's half note read as a quarter
