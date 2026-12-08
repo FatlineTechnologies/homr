@@ -294,6 +294,15 @@ extension StaffReader {
             return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
         }
         guard var now = lengths(out) else { return symbols }
+        // All the noteheads across from the notes, on their half of a grand staff, filled in.
+        func filled(_ notes: [StaffSymbol]) -> Bool {
+            let heads = notes.flatMap { s -> [StaffImage.Notehead] in
+                guard let at = staff.pagePoint(x: Double(s.x), y: Double(s.y)) else { return [] }
+                return staff.noteheads.filter { $0.lower == (grandStaff && s.position.hasPrefix("lower"))
+                    && abs($0.page.x - at.x) < $0.unit && (-2...12).contains($0.position) }
+            }
+            return !heads.isEmpty && heads.allSatisfy { !$0.looksHollow }
+        }
         for k in cuts.indices.dropFirst() where bar < now[k] {
             var fits: [[StaffSymbol]] = []
             // Only a rest in a chord with a note: on 1872 a lone eighth rest was the bass's pickup
@@ -318,6 +327,28 @@ extension StaffReader {
                 if l[k] < bar {
                     let f = fitShortBars(t, on: staff, bar: bar)
                     if let m = lengths(f), m[k] == bar { fits.append(f) }
+                }
+            }
+            // Halves whose noteheads are filled in are quarters (244's chorus: a quarter chord
+            // read as a half, with a half rest beside it): one chord's, if that alone makes the
+            // bar whole, with or without a rest of its chord.
+            if fits.isEmpty {
+                let shorter = ["note_2": "note_4", "note_2.": "note_4."]
+                for group in groups {
+                    for (from, to) in shorter {
+                        let these = group.filter { out[$0].rhythm == from }
+                        guard !these.isEmpty, filled(these.map { out[$0] }) else { continue }
+                        var t = out
+                        for i in these { t[i].rhythm = to }
+                        if let l = lengths(t), l[k] == bar { fits.append(t); continue }
+                        for r in group where t[r].rhythm.hasPrefix("rest") {
+                            var u = t
+                            if r > 0, u[r - 1].rhythm == "chord" { u.removeSubrange(r - 1 ... r) }
+                            else if r + 1 < u.count, u[r + 1].rhythm == "chord" { u.removeSubrange(r ... r + 1) }
+                            else { continue }
+                            if let l = lengths(u), l[k] == bar { fits.append(u) }
+                        }
+                    }
                 }
             }
             if fits.count == 1, let l = lengths(fits[0]) { out = fits[0]; now = l; cuts = barCuts(out) }
@@ -423,7 +454,8 @@ extension StaffReader {
         var all: [Melody.Note] = []
         var offset = Rational(0)
         var lines: [Line] = []
-        for system in pairedSystems(staves, symbols: symbols) {
+        let systems = pairedSystems(staves, symbols: symbols)
+        for system in systems {
             var notes: [Melody.Note] = []
             var bars: [Rational]?
             for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
@@ -438,6 +470,7 @@ extension StaffReader {
             }
             lines.append(Line(notes: notes, bars: bars ?? []))
         }
+        alignStaves(&lines, systems: systems, symbols: symbols)
         evenLineEnds(&lines) { note in
             guard let staff = staves.first(where: { $0.index == note.staff }),
                   let at = staff.pagePoint(x: Double(note.x), y: Double(note.y)) else { return false }
@@ -484,6 +517,94 @@ extension StaffReader {
         guard let bar = commonBar(bars) else { return nil }
         let first = bars.first?.first ?? bar
         return Meter(bar: bar.double * 4, pickup: first < bar ? first.double * 4 : 0)
+    }
+
+    /// A line whose treble and bass staffs come out different lengths, where one staff's bars
+    /// are all whole and the other's are not: the other takes its timing from it, chord by chord,
+    /// matched by where they sit on the page (a hymn's parts move together). On a 244 phone scan
+    /// the bass read a quarter as a half rest, a dotted half as a dotted quarter and a tied half
+    /// as a quarter, and three of its five lines came out short; on line 4 the treble read one
+    /// chord twice (Dec 8 2026). Times between matched chords are stretched to fit; a chord
+    /// matched to the same one as the chord before it (read twice) goes.
+    static func alignStaves(_ lines: inout [Line], systems: [[StaffImage]], symbols: [Int: [StaffSymbol]]) {
+        guard lines.count == systems.count,
+              let bar = commonBar(systems.compactMap { $0.first.flatMap { symbols[$0.index] }.map { Melody.barlines($0, grandStaff: false) } })
+        else { return }
+        for k in lines.indices {
+            let pair = systems[k].sorted { $0.staffInSystem < $1.staffInSystem }
+            guard pair.count == 2, !pair.contains(where: \.isGrandStaff),
+                  let next = systems[(k + 1) % systems.count].first, let nextSymbols = symbols[next.index],
+                  let opening = Melody.barlines(nextSymbols, grandStaff: next.isGrandStaff).first else { continue }
+            // A staff's bars: the first no longer than a bar (a pickup), the middle ones whole,
+            // the last whole or making a whole bar with the next line's first.
+            func whole(_ s: StaffImage) -> Bool {
+                guard let read = symbols[s.index] else { return false }
+                let ends = Melody.barlines(read, grandStaff: false)
+                guard !ends.isEmpty else { return false }
+                let lengths = ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+                if bar < lengths[0] { return false }
+                if lengths.count >= 3, lengths[1 ..< lengths.count - 1].contains(where: { $0 != bar }) { return false }
+                if lengths.count >= 2, let last = lengths.last, last != bar {
+                    let w = (last + opening) / bar
+                    if !(last < bar) || w.den != 1 || w.num < 1 { return false }
+                }
+                return true
+            }
+            let notes = lines[k].notes
+            func end(_ s: StaffImage) -> Rational? { notes.filter { $0.staff == s.index }.map { $0.start + $0.duration }.max() }
+            guard let e0 = end(pair[0]), let e1 = end(pair[1]), e0 != e1 else { continue }
+            let w0 = whole(pair[0]), w1 = whole(pair[1])
+            guard w0 != w1 else { continue }
+            let (ref, other) = w0 ? (pair[0], pair[1]) : (pair[1], pair[0])
+            // Chords: start and where they sit across the page.
+            func chords(_ s: StaffImage) -> [(start: Rational, x: Double)] {
+                let mine = notes.filter { $0.staff == s.index }
+                return Set(mine.map(\.start)).sorted().compactMap { t in
+                    let xs = mine.filter { $0.start == t && $0.y.isFinite }
+                        .compactMap { s.pagePoint(x: Double($0.x), y: Double($0.y)).map { Double($0.x) } }.sorted()
+                    return xs.isEmpty ? nil : (t, xs[xs.count / 2])
+                }
+            }
+            let units = (ref.noteheads + other.noteheads).map(\.unit).sorted()
+            guard !units.isEmpty else { continue }
+            let unit = units[units.count / 2]
+            let r = chords(ref), o = chords(other)
+            guard !r.isEmpty, !o.isEmpty else { continue }
+            var anchors: [(o: Rational, r: Rational)] = []
+            var from = 0
+            for c in o {
+                let near = r.indices.dropFirst(from).filter { abs(r[$0].x - c.x) < 1.2 * unit }
+                guard let i = near.min(by: { abs(r[$0].x - c.x) < abs(r[$1].x - c.x) }) else { continue }
+                if let last = anchors.last, !(last.r <= r[i].start) || !(last.o < c.start) { continue }
+                anchors.append((c.start, r[i].start))
+                from = i
+            }
+            guard anchors.count * 4 >= o.count * 3, anchors.count * 4 >= r.count * 3 else { continue }
+            // The line's ends too: the last chords must match (otherwise the matching went astray:
+            // on 1867 a treble line came out half a beat shorter and no nearer the bass).
+            guard let lastO = o.last, let lastR = r.last, let a = anchors.last, a.o == lastO.start, a.r == lastR.start,
+                  let oe = end(other), let re = end(ref) else { continue }
+            anchors.append((oe, re))
+            func map(_ t: Rational) -> Rational {
+                guard let first = anchors.first, let last = anchors.last else { return t }
+                if t < first.o || t == first.o { return first.r + (t - first.o) }
+                if last.o < t || last.o == t { return last.r + (t - last.o) }
+                for (a, b) in zip(anchors, anchors.dropFirst()) where !(t < a.o) && !(b.o < t) {
+                    return a.r + (t - a.o) * (b.r - a.r) / (b.o - a.o)
+                }
+                return t
+            }
+            var out: [Melody.Note] = []
+            for var n in notes {
+                if n.staff == other.index {
+                    let s = map(n.start), e = map(n.start + n.duration)
+                    guard Rational(0) < e - s else { continue }  // read twice
+                    n.start = s; n.duration = e - s
+                }
+                out.append(n)
+            }
+            lines[k].notes = out
+        }
     }
 
     /// One line of music: its notes and when its barlines come, timed from the line's start.
