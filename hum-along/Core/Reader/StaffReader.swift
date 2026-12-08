@@ -355,29 +355,41 @@ extension StaffReader {
         var out: [Int] = []
         for (a, b) in zip(placed, placed.dropFirst()) where b.1.y - a.1.y < 7 * min(a.1.unit, b.1.unit) {
             let (na, nb) = (notes(a.0) ?? 0, notes(b.0) ?? 0)
-            if na != nb { out.append(na < nb ? a.0.index : b.0.index) }
+            guard na != nb else { continue }
+            // Only if it is the paler one, clearly: on a phone scan of 512, line 1's bass and
+            // line 2's treble sat this close, and line 2's treble (as dark, fewer notes) went.
+            let (thin, other) = na < nb ? (a.0, b.0) : (b.0, a.0)
+            if 2 * ink(thin) >= 3 * ink(other) { out.append(thin.index) }
         }
         return out
     }
 
     /// Lone staffs printed too pale to be the page's own: the back of the page showing through,
     /// found between two grand staffs, where `throughThePage` doesn't look (phone scans of 216
-    /// and 420, which read as a line of their own and left the parts lines apart). The darkest
-    /// ink (1st percentile) of the page's own staffs is 75 or darker on every test photo; these
-    /// are 130 to 156.
+    /// and 420, which read as a line of their own and left the parts lines apart).
     static func faint(_ staves: [StaffImage]) -> [Int] {
-        func ink(_ s: StaffImage) -> Int {
-            var counts = [Int](repeating: 0, count: 256)
-            for p in s.pixels { counts[Int(p)] += 1 }
-            var seen = 0
-            for v in 0..<256 { seen += counts[v]; if seen * 100 >= s.pixels.count { return v } }
-            return 255
-        }
         let inks = staves.map { ($0, ink($0)) }
         let sorted = inks.map(\.1).sorted()
         guard !sorted.isEmpty else { return [] }
         let median = sorted[sorted.count / 2]
         return inks.filter { s, v in !s.isGrandStaff && v > 100 && v > 2 * median }.map { $0.0.index }
+    }
+
+    /// How dark a staff's print is: the 1st percentile of the band where its lines sit (rows 96
+    /// to 160 of the staff image; above and below, the lines next to it can reach in). The
+    /// page's own lone staffs are 63 or darker on every photo; the back of the page showing
+    /// through is 122 to 155.
+    static func ink(_ s: StaffImage) -> Int {
+        var counts = [Int](repeating: 0, count: 256)
+        let rows = 96..<160
+        for r in rows {
+            let row = r * StaffImage.width
+            for c in 0..<StaffImage.width { counts[Int(s.pixels[row + c])] += 1 }
+        }
+        let total = rows.count * StaffImage.width
+        var seen = 0
+        for v in 0..<256 { seen += counts[v]; if seen * 100 >= total { return v } }
+        return 255
     }
 
     /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is
