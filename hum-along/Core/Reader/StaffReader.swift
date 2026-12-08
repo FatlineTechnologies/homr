@@ -148,7 +148,65 @@ extension StaffReader {
         guard let bar = commonBar(bars) else { return symbols }
         var out = symbols
         for s in staves {
-            if let read = symbols[s.index] { out[s.index] = fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar) }
+            if let read = symbols[s.index] {
+                out[s.index] = fitShortBars(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+            }
+        }
+        return out
+    }
+
+    /// Notes read too short: on a 172 phone scan a quarter-note chord read as sixteenths, and a
+    /// hollow half-note chord as quarters, so the bars came up short and the melody fell behind
+    /// the bass (Dec 7 2026). In a bar between two barlines shorter than the hymn's bar, one
+    /// chord's notes of one length take a longer one (sixteenths eighths or quarters, eighths
+    /// quarters; quarters halves and dotted quarters dotted halves only if their noteheads look
+    /// hollow), if exactly one such change makes the bar whole.
+    static func fitShortBars(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
+        let grandStaff = staff.isGrandStaff
+        var out = symbols
+        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard var now = lengths(out) else { return symbols }
+        let longer: [String: [String]] = ["note_16": ["note_8", "note_4"], "note_16.": ["note_8", "note_4"],
+                                          "note_8": ["note_4"], "note_4": ["note_2"], "note_4.": ["note_2."]]
+        let needsHollow: Set<String> = ["note_4", "note_4."]
+        // The noteheads on the staff across from the notes (the reader's point for a note can sit
+        // a space or more off its head), on their half of a grand staff: all of them hollow.
+        func hollow(_ notes: [StaffSymbol]) -> Bool {
+            let heads = notes.flatMap { s -> [StaffImage.Notehead] in
+                guard let at = staff.pagePoint(x: Double(s.x), y: Double(s.y)) else { return [] }
+                return staff.noteheads.filter { $0.lower == (grandStaff && s.position.hasPrefix("lower"))
+                    && abs($0.page.x - at.x) < $0.unit && (-2...12).contains($0.position) }
+            }
+            return !heads.isEmpty && heads.allSatisfy(\.looksHollow)
+        }
+        for k in cuts.indices.dropFirst() where now[k] < bar {
+            // The bar's chords, as `Melody.chords` groups them, by index.
+            var groups: [[Int]] = []
+            var joining = false
+            for i in cuts[k - 1] + 1 ..< cuts[k] {
+                if out[i].rhythm == "chord" { joining = true; continue }
+                if joining, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+                joining = false
+            }
+            var fits: [[StaffSymbol]] = []
+            for group in groups {
+                for from in Set(group.map { out[$0].rhythm }) {
+                    guard let targets = longer[from] else { continue }
+                    let these = group.filter { out[$0].rhythm == from }
+                    if needsHollow.contains(from), !hollow(these.map { out[$0] }) { continue }
+                    for to in targets {
+                        var t = out
+                        for i in these { t[i].rhythm = to }
+                        if let l = lengths(t), l[k] == bar { fits.append(t) }
+                    }
+                }
+            }
+            if fits.count == 1, let l = lengths(fits[0]) { out = fits[0]; now = l }
         }
         return out
     }
@@ -232,10 +290,17 @@ extension StaffReader {
     /// `readHymn` after the reading: `symbols` holds each staff's, by `StaffImage.index`.
     static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
                       shapes: ShapeCheck? = nil) -> Melody.Parts {
-        let symbols = fittedBars(staves, symbols: hymnClefs(staves, symbols: symbols))
+        var symbols = hymnClefs(staves, symbols: symbols)
+        let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
+        if let shapes, let key {
+            for staff in staves {
+                guard let read = symbols[staff.index] else { continue }
+                symbols[staff.index] = shapes.notesForRests(read, on: staff, bassStaff: Self.bassStaff(staff, read), fifths: key)
+            }
+        }
+        symbols = fittedBars(staves, symbols: symbols)
         var all: [Melody.Note] = []
         var offset = Rational(0)
-        let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
         var lines: [Line] = []
         for system in pairedSystems(staves, symbols: symbols) {
             var notes: [Melody.Note] = []
@@ -243,9 +308,7 @@ extension StaffReader {
             for staff in system.sorted(by: { $0.staffInSystem < $1.staffInSystem }) {
                 if bars == nil { bars = Melody.barlines(symbols[staff.index]!, grandStaff: staff.isGrandStaff) }
                 var n = Melody.notes(symbols[staff.index]!, grandStaff: staff.isGrandStaff, staff: staff.index, key: key)
-                // A separate bass staff (second in its system, or alone in bass clef, as a crop can
-                // leave it) holds the tenor and bass, never the melody.
-                let bassStaff = !staff.isGrandStaff && (staff.staffInSystem > 0 || Melody.isBassClef(symbols[staff.index]!))
+                let bassStaff = Self.bassStaff(staff, symbols[staff.index]!)
                 if bassStaff {
                     for i in n.indices { n[i].position = n[i].position.replacingOccurrences(of: "upper", with: "lower") }
                 }
@@ -261,6 +324,12 @@ extension StaffReader {
             all += notes
         }
         return Melody.parts(all)
+    }
+
+    /// A separate bass staff (second in its system, or alone in bass clef, as a crop can leave
+    /// it) holds the tenor and bass, never the melody.
+    static func bassStaff(_ staff: StaffImage, _ symbols: [StaffSymbol]) -> Bool {
+        !staff.isGrandStaff && (staff.staffInSystem > 0 || Melody.isBassClef(symbols))
     }
 
     /// Each line's length in quarter-note beats, part by part (soprano, alto, tenor, bass), from

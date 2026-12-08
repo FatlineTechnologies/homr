@@ -139,6 +139,61 @@ struct ShapeCheck {
         return moved
     }
 
+    /// A rest homr read for a note: on a 387 phone scan the soprano's first note, a half-note
+    /// MI over the alto's, came out as an eighth rest, and the melody began on the alto's note
+    /// (Dec 7 2026). Where a rest shares its chord with a note of the other voice on its staff
+    /// (or half of a grand staff), and beside that note sits a notehead no note of the chord is
+    /// on, on the rest's side (above for the upper voice, below for the lower), whose shape
+    /// agrees with where it sits, the rest becomes that note, as long as its neighbour (if the
+    /// rest is no longer). Run on
+    /// the symbols, before the timing, so the voice's next notes keep their place.
+    func notesForRests(_ symbols: [StaffSymbol], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> [StaffSymbol] {
+        guard !staff.noteheads.isEmpty else { return symbols }
+        let tonic = Self.tonic(fifths: fifths), alters = Melody.keyAlters(fifths: fifths)
+        var out = symbols
+        // Chord groups as `Melody.chords`, by index.
+        var groups: [[Int]] = []
+        var joining = false
+        for (i, s) in symbols.enumerated() {
+            if s.rhythm == "chord" { joining = true; continue }
+            if joining, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+            joining = false
+        }
+        for group in groups {
+            for r in group where symbols[r].rhythm.hasPrefix("rest") {
+                let rest = symbols[r]
+                let bass = bassStaff || rest.position.hasPrefix("lower")
+                let half = group.filter { (bassStaff || symbols[$0].position.hasPrefix("lower")) == bass }
+                let partners = half.filter { symbols[$0].rhythm.hasPrefix("note") && symbols[$0].position != rest.position }
+                let steps = half.compactMap { Melody.step(pitch: symbols[$0].pitch) }
+                // A rest longer than its neighbour is a voice falling silent for a while (on 1866
+                // a half rest over the alto's eighths, with a notehead of the next chord nearby).
+                guard let p = partners.first, let lowest = steps.min(), let highest = steps.max(),
+                      let restLength = Melody.duration(of: rest.rhythm), let noteLength = Melody.duration(of: symbols[p].rhythm),
+                      !(noteLength < restLength),
+                      let at = staff.pagePoint(x: Double(symbols[p].x), y: Double(symbols[p].y)) else { continue }
+                let above = !rest.position.hasSuffix("2")
+                let heads = staff.noteheads.filter { h in
+                    let s = Self.step(h, bass: bass)
+                    return (h.lower || bassStaff) == bass && abs(h.page.x - at.x) < Self.reach * h.unit
+                        && (-2...12).contains(h.position) && (above ? s > highest : s < lowest)
+                }
+                guard let head = heads.min(by: { abs(Self.step($0, bass: bass) - (above ? highest : lowest))
+                                                 < abs(Self.step($1, bass: bass) - (above ? highest : lowest)) }),
+                      let shape = degree(head.crop) else { continue }
+                let s = Self.step(head, bass: bass)
+                guard shape == ((s - tonic) % 7 + 7) % 7 else { continue }
+                let letter = Array("CDEFGAB")[((s % 7) + 7) % 7]
+                out[r].rhythm = symbols[p].rhythm
+                out[r].pitch = "\(letter)\(s >= 0 ? s / 7 : (s - 6) / 7)"
+                out[r].lift = alters[letter].map { $0 < 0 ? "b" : "#" } ?? "N"
+                out[r].x = symbols[p].x
+                out[r].liftOdds = nil
+            }
+        }
+        return out
+    }
+
     /// A note homr gave a rhythm but no pitch (544's tenor sixteenths above the bass): it takes
     /// the notehead nearest where the reader looked, among those across from it that no other
     /// note of its chord sits on, if that notehead's shape agrees with where it sits. Left

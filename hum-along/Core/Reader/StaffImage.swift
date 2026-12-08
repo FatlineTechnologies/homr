@@ -33,6 +33,20 @@ struct StaffImage {
         var position: Int
         /// 32 × 32 grayscale picture of it, row-major.
         var crop: [UInt8]
+
+        /// Light inside (a half or whole note): the mean of four patches around the middle,
+        /// above and below where a staff line through it would run, on the picture's own scale.
+        /// On Trevor's photos 97% of half and whole notes are over 0.4, but so are 8% of filled
+        /// ones (FA's flag fills half its box; lyrics found as noteheads), so this only settles
+        /// which note of a short bar was misread (`StaffReader.fitShortBars`).
+        var looksHollow: Bool {
+            guard crop.count == 32 * 32, let lo = crop.min(), let hi = crop.max() else { return false }
+            var sum = 0
+            for r in [10, 11, 12, 13, 18, 19, 20, 21] {
+                for c in [11, 12, 13, 14, 17, 18, 19, 20] { sum += Int(crop[r * 32 + c]) - Int(lo) }
+            }
+            return Double(sum) / 64 / Double(max(Int(hi) - Int(lo), 1)) > 0.4
+        }
     }
     var noteheads: [Notehead] = []
 

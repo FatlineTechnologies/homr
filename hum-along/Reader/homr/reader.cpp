@@ -11,12 +11,24 @@ namespace homr {
 
 namespace {
 
-/// The staff point nearest x (the whole grid, as scripts/train-shapes.py does).
-const StaffPoint& nearest_point(const Staff& staff, double x) {
+/// The staff's lines at x: between the grid points on either side of it, straight across
+/// (the nearest point, if x lies past the grid or the two have a different number of lines).
+/// The grid can have a gap: on a 387 phone scan none from the time signature through the
+/// first chord, 113 px from the nearest point, and on the tilted staff both of the chord's
+/// heads came out a step high (Dec 7 2026).
+StaffPoint point_at(const Staff& staff, double x) {
     const StaffPoint* best = &staff.grid.front();
-    for (auto& p : staff.grid)
+    const StaffPoint *left = nullptr, *right = nullptr;
+    for (auto& p : staff.grid) {
         if (std::abs(p.x - x) < std::abs(best->x - x)) best = &p;
-    return *best;
+        if (p.x <= x && (!left || p.x > left->x)) left = &p;
+        if (p.x >= x && (!right || p.x < right->x)) right = &p;
+    }
+    if (!left || !right || left == right || left->y.size() != right->y.size()) return *best;
+    double t = (x - left->x) / (right->x - left->x);
+    std::vector<double> y;
+    for (size_t i = 0; i < left->y.size(); i++) y.push_back(left->y[i] + (right->y[i] - left->y[i]) * t);
+    return StaffPoint(x, y, left->angle + (right->angle - left->angle) * t);
 }
 
 /// The 32 × 32 picture of a notehead the shape classifier reads: 1.6 staff spaces square
@@ -81,7 +93,7 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         std::vector<double> centres = h <= 1.5 * u ? std::vector<double>{by + h / 2} : std::vector<double>{by + h * 0.27, by + h * 0.73};
         for (double cy : centres) {
             double x = x0 + bx + w / 2, y = y0 + cy;
-            const StaffPoint& p = nearest_point(staff, x);
+            const StaffPoint p = point_at(staff, x);
             if (p.y.size() != 5 && p.y.size() != 10) continue;
             bool lower = p.y.size() == 10 && y > (p.y[4] + p.y[5]) / 2;
             StaffPoint five(p.x, std::vector<double>(p.y.begin() + (lower ? 5 : 0), p.y.begin() + (lower ? 10 : 5)), p.angle);
