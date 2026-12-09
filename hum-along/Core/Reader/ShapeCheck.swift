@@ -103,6 +103,11 @@ struct ShapeCheck {
 
     /// Moves the notes of one staff onto their noteheads where shape and staff position agree.
     /// `bassStaff`: a separate staff in bass clef. Returns how many notes moved.
+    ///
+    /// A chord's notes on one side of the staff move together, the upper voice staying above
+    /// the lower: on 472 in the old book (Dec 8 2026) the reader put the first chord a third low,
+    /// E4 over B3 for G4 over D4, and the soprano alone took the nearest head with the right
+    /// shape, the alto's D4.
     @discardableResult
     func correct(_ notes: inout [Melody.Note], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> Int {
         guard !staff.noteheads.isEmpty else { return 0 }
@@ -111,30 +116,67 @@ struct ShapeCheck {
         for i in notes.indices where notes[i].unpitched {
             if pitch(&notes[i], among: notes, on: staff, bassStaff: bassStaff, fifths: fifths, tonic: tonic) { moved += 1 }
         }
+        // Each note: where the reader put it, and the noteheads across from it.
+        struct Seen { var written: Int, steps: [Int], here: [StaffImage.Notehead] }
+        var seen: [Int: Seen] = [:]
+        var chords: [String: [Int]] = [:]
         for i in notes.indices {
             guard notes[i].midi != nil, !notes[i].unpitched, let written = notes[i].step,
                   let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { continue }
             let bass = !notes[i].isUpperStaff || bassStaff
             let here = staff.noteheads.filter { ($0.lower || bassStaff) == bass && abs($0.page.x - at.x) < Self.reach * $0.unit }
-            let steps = here.map { Self.step($0, bass: bass) }
+            seen[i] = Seen(written: written, steps: here.map { Self.step($0, bass: bass) }, here: here)
+            chords["\(notes[i].start.double) \(bass)", default: []].append(i)
+        }
+        func agrees(_ i: Int, _ k: Int) -> Bool {
+            guard let shape = degree(seen[i]!.here[k].crop) else { return false }
+            return shape == ((seen[i]!.steps[k] - tonic) % 7 + 7) % 7
+        }
+        for chord in chords.values {
             // A notehead right where the reader put the note: nothing to do.
-            guard !steps.contains(written) else { continue }
-            // Noteheads another note of the same chord sits on are that note's (a missed head
-            // would otherwise send the melody onto the alto's).
-            var taken = Set<Int>()
-            for j in notes.indices where j != i && notes[j].start == notes[i].start {
-                let otherBass = !notes[j].isUpperStaff || bassStaff
-                if otherBass == bass, let s = notes[j].step { taken.insert(s) }
+            let free = chord.filter { !seen[$0]!.steps.contains(seen[$0]!.written) }
+                .sorted { seen[$0]!.written > seen[$1]!.written }
+            guard !free.isEmpty, free.count <= 4 else { continue }
+            // The chord's noteheads, wherever across from it the reader put each of its notes
+            // (152: the alto's C4 sat out of the alto's reach but in the soprano's), with the
+            // shape that agrees with where they sit.
+            var heads = Set<Int>()
+            for i in chord { for k in seen[i]!.steps.indices where agrees(i, k) { heads.insert(seen[i]!.steps[k]) } }
+            let kept = chord.filter { !free.contains($0) }.map { seen[$0]!.written }
+            // Each free note stays or moves a step or two onto one of them. The best: most notes
+            // on a head, then the least moved; never past another note of the chord, never onto
+            // another note (152: the soprano's E♭4, its own head missed, would have taken the C4
+            // the alto was read a step under; 472: E4 over B3, both a third low, is G4 over D4).
+            let options: [[Int]] = free.map { i in
+                let w = seen[i]!.written
+                return [w] + heads.filter { abs($0 - w) <= 2 && !kept.contains($0) }.sorted()
             }
-            var best: Int?
-            for (k, s) in steps.enumerated() where abs(s - written) <= 2 && !taken.contains(s) {
-                if best == nil || abs(s - written) < abs(steps[best!] - written) { best = k }
+            var best: [Int]?, bestScore = (-1, Int.min)
+            func search(_ k: Int, _ picked: [Int]) {
+                if k == free.count {
+                    let on = zip(free, picked).filter { i, p in p != seen[i]!.written }.count
+                    let score = (on, -zip(free, picked).map { i, p in abs(p - seen[i]!.written) }.reduce(0, +))
+                    if score > bestScore { bestScore = score; best = picked }
+                    return
+                }
+                let i = free[k]
+                for o in options[k] {
+                    let moving = o != seen[i]!.written
+                    if k > 0, seen[free[k - 1]]!.written > seen[i]!.written, o > picked[k - 1] { continue }
+                    if moving, picked.contains(o) || kept.contains(o) { continue }
+                    if moving, free[(k + 1)...].contains(where: { seen[$0]!.written == o }) { continue }
+                    if !moving, zip(free, picked).contains(where: { j, p in p == o && p != seen[j]!.written }) { continue }
+                    search(k + 1, picked + [o])
+                }
             }
-            guard let k = best, let shape = degree(here[k].crop),
-                  shape == ((steps[k] - tonic) % 7 + 7) % 7 else { continue }
-            notes[i].step = steps[k]
-            notes[i].midi = Melody.midi(step: steps[k], fifths: fifths)
-            moved += 1
+            search(0, [])
+            var target: [Int: Int] = [:]
+            for (i, p) in zip(free, best ?? []) { target[i] = p }
+            for (i, t) in target where t != seen[i]!.written {
+                notes[i].step = t
+                notes[i].midi = Melody.midi(step: t, fifths: fifths)
+                moved += 1
+            }
         }
         return moved
     }

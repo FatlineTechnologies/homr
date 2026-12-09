@@ -125,9 +125,17 @@ extension StaffReader {
     /// Hymns for Worship has no C clefs: a C clef is a misread one, faint or cut at the photo's
     /// edge. Where the staff is alone in its line right under a lone treble staff, it is that
     /// line's bass staff (201's and 555's read as alto clefs); elsewhere it is left as read
-    /// (427's bottom treble staff, cut by the photo, read as a tenor clef).
+    /// (427's bottom treble staff, cut by the photo, read as a tenor clef). A grand staff is a
+    /// hymn's treble and bass, so a C clef on its upper staff is a treble clef and on its lower
+    /// a bass clef (the old book's 468, Dec 8 2026: the treble read as an alto clef, and the
+    /// melody came out a seventh low).
     static func hymnClefs(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [Int: [StaffSymbol]] {
         var out = symbols
+        for s in staves where s.isGrandStaff {
+            if let read = symbols[s.index], read.contains(where: { $0.rhythm.hasPrefix("clef_C") }) {
+                out[s.index] = fromCClefs(read, upperIsTreble: true)
+            }
+        }
         let systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }.map(\.value)
         func lone(_ s: [StaffImage]) -> Bool { s.count == 1 && !s[0].isGrandStaff }
         func clef(_ s: StaffImage) -> String? { symbols[s.index]?.first { $0.rhythm.hasPrefix("clef_") }?.rhythm }
@@ -383,15 +391,37 @@ extension StaffReader {
     /// they move down to where they sit in a bass clef (alto clef's bottom line is F3, tenor
     /// clef's D3, bass clef's G2), spelled in the staff's key.
     static func bassForCClefs(_ symbols: [StaffSymbol]) -> [StaffSymbol] {
+        fromCClefs(symbols, upperIsTreble: false)
+    }
+
+    /// C clefs read as the clefs a hymn has. `upperIsTreble`: on a grand staff the upper staff's
+    /// C clef is a treble clef, its notes moving up (alto clef's bottom line is F3, tenor clef's
+    /// D3, treble clef's E4); otherwise every C clef is a bass clef.
+    static func fromCClefs(_ symbols: [StaffSymbol], upperIsTreble: Bool) -> [StaffSymbol] {
         // A grand staff's second clef (joined by "chord") is its lower staff's.
         var shift: [String: Int] = [:], half = "upper", key = 0
         var out = symbols
         for (i, s) in symbols.enumerated() where s.rhythm.hasPrefix("clef_") {
             if i > 0, symbols[i - 1].rhythm == "chord" { half = "lower" }
-            let delta = ["clef_C3": -6, "clef_C4": -4][s.rhythm]
+            let treble = upperIsTreble && half == "upper"
+            let delta = (treble ? ["clef_C3": 6, "clef_C4": 8] : ["clef_C3": -6, "clef_C4": -4])[s.rhythm]
             if let delta {
                 shift[half] = delta
-                out[i].rhythm = "clef_F4"
+                out[i].rhythm = treble ? "clef_G2" : "clef_F4"
+            }
+        }
+        // On a grand staff the reader's notes sometimes follow the clef it read and sometimes the
+        // treble or bass clef that is there: 468's treble notes came out around middle C (as an
+        // alto clef puts them), 1948's on the treble staff although it read an alto clef too.
+        // Notes that already sit on the staff they belong to stay.
+        if upperIsTreble {
+            for half in Array(shift.keys) {
+                let steps = symbols.filter { $0.rhythm.hasPrefix("note") && ($0.position.hasPrefix("lower") ? "lower" : "upper") == half }
+                    .compactMap { Melody.step(pitch: $0.pitch) }.sorted()
+                guard !steps.isEmpty else { continue }
+                let median = steps[steps.count / 2]
+                // Treble staff's middle line B4 (34) or bass staff's D3 (22), against middle C (28).
+                if half == "upper" ? median >= 31 : median <= 25 { shift[half] = 0 }
             }
         }
         guard !shift.isEmpty else { return symbols }
@@ -401,7 +431,7 @@ extension StaffReader {
         let letters: [Character] = ["C", "D", "E", "F", "G", "A", "B"]
         for i in out.indices where out[i].rhythm.hasPrefix("note") {
             let p = out[i]
-            guard let delta = shift[p.position.hasPrefix("lower") ? "lower" : "upper"],
+            guard let delta = shift[p.position.hasPrefix("lower") ? "lower" : "upper"], delta != 0,
                   let step = Melody.step(pitch: p.pitch) else { continue }
             let old = p.pitch.first.flatMap { alters[$0] }
             let moved = step + delta, letter = letters[((moved % 7) + 7) % 7]

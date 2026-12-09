@@ -44,9 +44,10 @@ std::vector<uint8_t> shape_crop(const cv::Mat& gray, double x, double y, double 
 
 /// Hum Along's notehead finder for the shape check. homr's segnet was trained on round
 /// noteheads and misses most of the shape notes' triangles and flags, so this looks at the ink
-/// instead: around the staff, take out the staff lines (long horizontal runs) and stems (long
-/// vertical runs), bridge the cuts that leaves, fill hollow heads, and keep the blobs a
-/// notehead's size (two heads a step apart in a chord make one tall blob: split it).
+/// instead: around the staff, take out the staff lines (long horizontal runs, and the lines the
+/// staff's grid traces) and stems (long vertical runs), bridge the cuts that leaves, fill hollow
+/// heads, and keep the blobs a notehead's size (two heads close together in a chord make one
+/// tall blob: split it).
 std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gray) {
     std::vector<StaffNotehead> out;
     if (staff.grid.empty()) return out;
@@ -69,6 +70,18 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
     cv::adaptiveThreshold(roi, bw, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY_INV, int(u * 2) | 1, 15);
     cv::morphologyEx(bw, hl, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, {int(2.5 * u), 1}));
     cv::morphologyEx(bw, vl, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, {1, int(2.5 * u)}));
+    // Where the page curls (the old book's left edges, Dec 8 2026) the lines bend too much for a
+    // straight run, stay in, and tie clef, time signature, the first chord and the barline into
+    // one blob too big for a head (425's pickup, 472's first note): take out the lines along the
+    // grid too.
+    cv::Mat gl = cv::Mat::zeros(bw.size(), CV_8U);
+    int half = std::max(1, int(std::lround(u * 0.12)));
+    for (int x = x0; x < x1; x++)
+        for (double ly : point_at(staff, x).y) {
+            int a = std::max(0, int(std::lround(ly)) - half - y0), b = std::min(gl.rows, int(std::lround(ly)) + half + 1 - y0);
+            if (a < b) gl(cv::Range(a, b), cv::Range(x - x0, x - x0 + 1)) = 255;
+        }
+    hl |= bw & gl;
     cv::bitwise_and(bw, ~(hl | vl), rest);
     // Taking out the staff lines cuts a notehead that sits on one in two (544's tenor triangle
     // on the bass staff's top line): put back line pixels with ink just above and below.
@@ -89,8 +102,12 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         double bx = stats.at<int>(i, cv::CC_STAT_LEFT), by = stats.at<int>(i, cv::CC_STAT_TOP);
         double w = stats.at<int>(i, cv::CC_STAT_WIDTH), h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
         double area = stats.at<int>(i, cv::CC_STAT_AREA);
-        if (w < 0.8 * u || w > 2.2 * u || h < 0.6 * u || h > 2.4 * u || area < 0.35 * w * h) continue;
-        std::vector<double> centres = h <= 1.5 * u ? std::vector<double>{by + h / 2} : std::vector<double>{by + h * 0.27, by + h * 0.73};
+        // Taking out a stem that runs down a head's side leaves it a little narrower (425's
+        // pickup chord: 0.796 staff spaces). Two heads a third apart, joined by the line put back
+        // between them, stand about 2.6 spaces tall (472's first chord, G4 over D4).
+        if (w < 0.75 * u || w > 2.2 * u || h < 0.6 * u || h > 2.8 * u || area < 0.35 * w * h) continue;
+        double edge = std::min(h * 0.27, 0.55 * u);
+        std::vector<double> centres = h <= 1.5 * u ? std::vector<double>{by + h / 2} : std::vector<double>{by + edge, by + h - edge};
         for (double cy : centres) {
             double x = x0 + bx + w / 2, y = y0 + cy;
             const StaffPoint p = point_at(staff, x);
