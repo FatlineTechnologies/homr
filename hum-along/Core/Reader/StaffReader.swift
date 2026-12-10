@@ -466,7 +466,8 @@ extension StaffReader {
     static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
                       shapes: ShapeCheck? = nil) -> Melody.Parts {
         var symbols = hymnClefs(staves, symbols: symbols)
-        let key = keyName.flatMap(Melody.fifths(keyName:)) ?? Melody.commonKey(staves.map { symbols[$0.index]! })
+        let signature = Melody.commonKey(staves.map { symbols[$0.index]! })
+        let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature) } ?? signature
         if let shapes, let key {
             for staff in staves {
                 guard let read = symbols[staff.index] else { continue }
@@ -514,7 +515,9 @@ extension StaffReader {
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
         }
-        return Melody.parts(all)
+        var parts = Melody.parts(all)
+        parts.fifths = key
+        return parts
     }
 
     /// A separate bass staff (second in its system, or alone in bass clef, as a crop can leave

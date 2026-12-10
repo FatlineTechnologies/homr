@@ -24,7 +24,11 @@ enum Melody {
         var isUpperStaff: Bool { !position.hasPrefix("lower") }
     }
 
-    struct Parts { var soprano: [Note] = [], alto: [Note] = [], tenor: [Note] = [], bass: [Note] = [] }
+    struct Parts {
+        var soprano: [Note] = [], alto: [Note] = [], tenor: [Note] = [], bass: [Note] = []
+        /// The key the notes were read in (fifths), when there was one.
+        var fifths: Int? = nil
+    }
 
     // MARK: Symbols → notes
 
@@ -109,6 +113,15 @@ enum Melody {
         let name = keyName.replacingOccurrences(of: "♭", with: "b").replacingOccurrences(of: "♯", with: "#")
         return ["C": 0, "G": 1, "D": 2, "A": 3, "E": 4, "B": 5, "F#": 6, "C#": 7,
                 "F": -1, "Bb": -2, "Eb": -3, "Ab": -4, "Db": -5, "Gb": -6, "Cb": -7][name]
+    }
+
+    /// The key to read with, in fifths: the pitch code's, except where the code was misread in a
+    /// way the key signature shows. Text recognition reads the printed "E♭" as "B" (116 in Hymns
+    /// for Worship, Dec 9 2026: "B-4-DO" over three flats). B's five sharps and E♭'s three flats
+    /// are too far apart for a key signature misread, so the signature wins then.
+    static func codeFifths(keyName: String, signature: Int?) -> Int? {
+        let code = fifths(keyName: keyName)
+        return code == 5 && signature == -3 ? -3 : code
     }
 
     /// True if the staff's first clef is a bass (F) clef.
