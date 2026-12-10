@@ -541,15 +541,57 @@ extension StaffReader {
 
     /// The hymn's meter from its barlines: the bar length most bars have, and the pickup (how far
     /// into the first line its first barline comes, if that's less than a bar).
-    static func meter(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> Meter? {
+    /// `codeBeats`: the pitch code's beat count, used only when the barlines alone don't settle
+    /// the bar (`codeBar`).
+    static func meter(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int? = nil) -> Meter? {
         let symbols = fittedBars(staves, symbols: hymnClefs(staves, symbols: symbols))
         let bars = pairedSystems(staves, symbols: symbols).compactMap { system in
             system.min(by: { $0.staffInSystem < $1.staffInSystem })
                 .map { Melody.barlines(symbols[$0.index]!, grandStaff: $0.isGrandStaff) }
         }
-        guard let bar = commonBar(bars) else { return nil }
+        // With no barline found at all there's no pickup to go by: no meter (the app then guesses).
+        guard let bar = commonBar(bars) ?? codeBeats.flatMap({ beats in bars.contains { !$0.isEmpty }
+            ? codeBar(beats, bars: bars, unit: timeUnit(staves, symbols: symbols)) : nil })
+        else { return nil }
         let first = bars.first?.first ?? bar
         return Meter(bar: bar.double * 4, pickup: first < bar ? first.double * 4 : 0)
+    }
+
+    /// The bottom number of the printed time signature (4 in 3/4, 8 in 6/8), the one homr read
+    /// most often; homr reads only the bottom number.
+    static func timeUnit(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> Int? {
+        var counts: [Int: Int] = [:]
+        for s in staves {
+            for sym in symbols[s.index] ?? [] where sym.rhythm.hasPrefix("timeSignature/") {
+                if let n = Int(sym.rhythm.dropFirst("timeSignature/".count)) { counts[n, default: 0] += 1 }
+            }
+        }
+        return counts.max { $0.value < $1.value }?.key
+    }
+
+    /// The bar from the pitch code's beat count when the barlines alone don't settle it. A code's
+    /// beats are the beats a song leader conducts, not the time signature's top number: Psalms,
+    /// Hymns and Spiritual Songs prints "G-2-DO" at the foot of 447 (6/4, two dotted halves) and
+    /// "C-2-SOL" under 449 (6/8, two dotted quarters); "A-3-SOL" under 474 is 9/8. So a beat can
+    /// be a quarter, a half, a dotted quarter or a dotted half (Trevor, Dec 10 2026). Of those,
+    /// the bar length the most barline-to-barline bars have (at least two, and more than any
+    /// other); with none, the time signature's bottom number decides: 8 a dotted quarter, 2 a
+    /// half, else a quarter.
+    static func codeBar(_ beats: Int, bars: [[Rational]], unit: Int?) -> Rational? {
+        guard beats > 0 else { return nil }
+        let quarter = Rational(beats, 4), half = Rational(beats, 2)
+        let dottedQuarter = Rational(3 * beats, 8), dottedHalf = Rational(3 * beats, 4)
+        var counts: [Rational: Int] = [:]
+        for line in bars {
+            for (a, b) in zip(line, line.dropFirst()) where a < b { counts[b - a, default: 0] += 1 }
+        }
+        let ranked = [quarter, half, dottedQuarter, dottedHalf].map { ($0, counts[$0] ?? 0) }.sorted { $0.1 > $1.1 }
+        if ranked[0].1 >= 2, ranked[0].1 > ranked[1].1 { return ranked[0].0 }
+        switch unit {
+        case 8: return dottedQuarter
+        case 2: return half
+        default: return quarter
+        }
     }
 
     /// A line whose treble and bass staffs come out different lengths, where one staff's bars
