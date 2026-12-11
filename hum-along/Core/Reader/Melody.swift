@@ -129,6 +129,23 @@ enum Melody {
         symbols.first { $0.rhythm.hasPrefix("clef_") }?.rhythm.hasPrefix("clef_F") ?? false
     }
 
+    /// The key (fifths) for a keynote letter (C D E F G A B = 0–6) the shape notes voted for, when
+    /// there's no pitch code. Two keys share each letter, one in sharps and one in flats (A and
+    /// A♭, E and E♭): `reads`, the key signatures homr read off the staves, choose the one read
+    /// most where any names a key of that letter (homr gets the count wrong far more often than
+    /// the key: 423's A♭ read as 1 and −2, 120's A as −4); else the one hymnals use most.
+    static func shapeKey(letter: Int, reads: [Int]) -> Int {
+        let natural = [0, 2, 4, -1, 1, 3, 5][letter]
+        let keys = [natural, natural - 7, natural + 7].filter { (-7...7).contains($0) }
+        var hits: [Int: Int] = [:]
+        for r in reads where keys.contains(r) { hits[r, default: 0] += 1 }
+        if let best = hits.max(by: { $0.value != $1.value ? $0.value < $1.value : abs($0.key) > abs($1.key) }) { return best.key }
+        return Self.commonKeys[letter]
+    }
+
+    /// The key of each keynote letter hymnals use most: C, D, E♭, F, G, A♭, B♭.
+    static let commonKeys = [0, 2, -3, -1, 1, -4, -2]
+
     /// The key signature homr read most often across a hymn's staves (in fifths), if any.
     static func commonKey(_ staves: [[StaffSymbol]]) -> Int? {
         var count: [Int: Int] = [:], first: [Int: Int] = [:]

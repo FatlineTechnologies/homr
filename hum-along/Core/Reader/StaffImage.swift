@@ -50,6 +50,24 @@ struct StaffImage {
     }
     var noteheads: [Notehead] = []
 
+    /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method; the
+    /// grid bends only gently). Nil off the grid.
+    func staffPoint(page: CGPoint) -> CGPoint? {
+        var x = Double(Self.width) / 2, y = Double(Self.height) / 2
+        for _ in 0..<20 {
+            guard let p = pagePoint(x: x, y: y), let px = pagePoint(x: x + 1, y: y), let py = pagePoint(x: x, y: y + 1) else { return nil }
+            let a = px.x - p.x, b = py.x - p.x, c = px.y - p.y, d = py.y - p.y
+            let det = a * d - b * c
+            guard abs(det) > 1e-9 else { return nil }
+            let ex = page.x - p.x, ey = page.y - p.y
+            x += (d * ex - b * ey) / det
+            y += (a * ey - c * ex) / det
+            if abs(ex) < 0.05 && abs(ey) < 0.05 { break }
+        }
+        guard (-64...Double(Self.width) + 64).contains(x), (-64...Double(Self.height) + 64).contains(y) else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
     /// The photo point of a staff-image point, by bilinear interpolation on `grid`.
     func pagePoint(x: Double, y: Double) -> CGPoint? {
         let rows = grid.count, cols = grid.first?.count ?? 0

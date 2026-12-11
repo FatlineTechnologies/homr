@@ -467,11 +467,14 @@ extension StaffReader {
                       shapes: ShapeCheck? = nil) -> Melody.Parts {
         var symbols = hymnClefs(staves, symbols: symbols)
         let signature = Melody.commonKey(staves.map { symbols[$0.index]! })
-        let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature) } ?? signature
+        let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature) }
+            ?? shapeKey(staves, symbols: symbols, shapes: shapes) ?? signature
         if let shapes, let key {
             for staff in staves {
                 guard let read = symbols[staff.index] else { continue }
-                symbols[staff.index] = shapes.notesForRests(read, on: staff, bassStaff: Self.bassStaff(staff, read), fifths: key)
+                let bass = Self.bassStaff(staff, read)
+                symbols[staff.index] = shapes.notesForMissedHeads(shapes.notesForRests(read, on: staff, bassStaff: bass, fifths: key),
+                                                                  on: staff, bassStaff: bass, fifths: key)
             }
         }
         symbols = fittedBars(staves, symbols: symbols)
@@ -519,6 +522,22 @@ extension StaffReader {
         parts.fifths = key
         return parts
     }
+
+    /// The key from the shape notes, for a hymn with no pitch code: homr misreads key signatures
+    /// on Trevor's photos (A♭'s four flats as one sharp on 423, Dec 10 2026), but the noteheads'
+    /// shapes and places give the keynote's letter, and homr's reads settle sharps or flats
+    /// (`Melody.shapeKey`). On the 148 coded photos: key 142 right this way, 125 by homr's read
+    /// alone (Dec 10 2026). Nil on a round-note page or a poor photo: too few heads, or under
+    /// `minKeynoteShare` of them agreeing (the 8 wrong letters had 0.27–0.43; 0.45 scored best).
+    static func shapeKey(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], shapes: ShapeCheck?) -> Int? {
+        guard let shapes,
+              let k = shapes.keynote(staves.map { ($0, bassStaff($0, symbols[$0.index] ?? [])) }),
+              k.heads >= minKeynoteHeads, k.share >= minKeynoteShare else { return nil }
+        let homr = staves.flatMap { s in (symbols[s.index] ?? []).compactMap { sym in
+            sym.rhythm.hasPrefix("keySignature_") ? Int(sym.rhythm.dropFirst("keySignature_".count)) : nil } }
+        return Melody.shapeKey(letter: k.letter, reads: homr)
+    }
+    static let minKeynoteHeads = 20, minKeynoteShare = 0.45
 
     /// A separate bass staff (second in its system, or alone in bass clef, as a crop can leave
     /// it) holds the tenor and bass, never the melody.
