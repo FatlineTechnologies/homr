@@ -118,10 +118,15 @@ enum Melody {
     /// The key to read with, in fifths: the pitch code's, except where the code was misread in a
     /// way the key signature shows. Text recognition reads the printed "E♭" as "B" (116 in Hymns
     /// for Worship, Dec 9 2026: "B-4-DO" over three flats). B's five sharps and E♭'s three flats
-    /// are too far apart for a key signature misread, so the signature wins then.
+    /// are too far apart for a key signature misread, so the signature wins then. So does a key
+    /// signature of the code's letter's other key, seven fifths away: the code's flat or sharp
+    /// was lost or made up (120, Dec 11 2026: a faint "A♭-4-SOL↓" read as "A" over four flats;
+    /// on no other of the 148 coded photos is homr's key signature seven fifths off the code).
     static func codeFifths(keyName: String, signature: Int?) -> Int? {
-        let code = fifths(keyName: keyName)
-        return code == 5 && signature == -3 ? -3 : code
+        guard let code = fifths(keyName: keyName) else { return nil }
+        if code == 5 && signature == -3 { return -3 }
+        if let signature, abs(signature - code) == 7 { return signature }
+        return code
     }
 
     /// True if the staff's first clef is a bass (F) clef.
@@ -133,13 +138,20 @@ enum Melody {
     /// there's no pitch code. Two keys share each letter, one in sharps and one in flats (A and
     /// A♭, E and E♭): `reads`, the key signatures homr read off the staves, choose the one read
     /// most where any names a key of that letter (homr gets the count wrong far more often than
-    /// the key: 423's A♭ read as 1 and −2, 120's A as −4); else the one hymnals use most.
+    /// the key: 423's A♭ read as 1 and −2); else the one hymnals use most.
     static func shapeKey(letter: Int, reads: [Int]) -> Int {
         let natural = [0, 2, 4, -1, 1, 3, 5][letter]
         let keys = [natural, natural - 7, natural + 7].filter { (-7...7).contains($0) }
         var hits: [Int: Int] = [:]
         for r in reads where keys.contains(r) { hits[r, default: 0] += 1 }
         if let best = hits.max(by: { $0.value != $1.value ? $0.value < $1.value : abs($0.key) > abs($1.key) }) { return best.key }
+        // None names one, but every read is in flats (or every one in sharps): homr miscounts
+        // more than it mistakes flats for sharps (435's D♭ read as 1 and 3 flats). A read of none,
+        // or of both kinds, says nothing: three flat keys were read with sharps or naturals.
+        if let first = reads.first, first != 0, reads.allSatisfy({ ($0 < 0) == (first < 0) && $0 != 0 }) {
+            let side = keys.filter { $0 != 0 && ($0 < 0) == (first < 0) }
+            if side.count == 1 { return side[0] }
+        }
         return Self.commonKeys[letter]
     }
 
