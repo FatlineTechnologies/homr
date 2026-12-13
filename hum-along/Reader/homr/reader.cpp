@@ -5,6 +5,7 @@
 #include "staff_image.hpp"
 #include "systems.hpp"
 #include <opencv2/imgproc.hpp>
+#include <array>
 #include <sstream>
 
 namespace homr {
@@ -98,6 +99,84 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
     int t = std::max(3, int(u * 0.2)) | 1;
     cv::morphologyEx(filled, filled, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_ELLIPSE, {t, t}));
     int n = cv::connectedComponentsWithStats(filled, labels, stats, centroids);
+    // For the rhythm check: dots are the small round blobs left with the lines and stems out.
+    cv::Mat specks, slabels, sstats, scentroids;
+    cv::bitwise_and(bw, ~(hl | vl), specks);
+    int ns = cv::connectedComponentsWithStats(specks, slabels, sstats, scentroids);
+    auto ink = [&](int x, int y) { return x >= 0 && y >= 0 && x < bw.cols && y < bw.rows && bw.at<uint8_t>(y, x); };
+    // Stems are followed on a lighter threshold (thin, faint stems break up on `bw`).
+    cv::Mat soft;
+    cv::adaptiveThreshold(roi, soft, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY_INV, int(u * 2) | 1, 8);
+    auto soft_ink = [&](int x, int y) { return x >= 0 && y >= 0 && x < soft.cols && y < soft.rows && soft.at<uint8_t>(y, x); };
+    // The ink up (dir -1) or down (1) a column from row cy, a pixel either side, over gaps of
+    // up to 0.15 spaces: the last row with ink.
+    auto trace = [&](int sx, double cy, int dir) {
+        int y = int(cy), gap = 0, last = y;
+        while (y >= 0 && y < soft.rows && gap <= int(0.15 * u)) {
+            if (soft_ink(sx, y) || soft_ink(sx - 1, y) || soft_ink(sx + 1, y)) gap = 0, last = y;
+            else gap++;
+            y += dir;
+        }
+        return last;
+    };
+    // The column in [xa, xb] with the longest such run through row cy (at least 2.5 spaces), or -1.
+    auto stem_col = [&](int xa, int xb, double cy) {
+        int best = 0, sx = -1;
+        for (int x = std::max(0, xa); x <= std::min(soft.cols - 1, xb); x++) {
+            int len = trace(x, cy, 1) - trace(x, cy, -1);
+            if (len > best) best = len, sx = x;
+        }
+        return best >= 2.5 * u ? sx : -1;
+    };
+    // The stem's edges at row y (ink either side of sx, up to 0.4 spaces).
+    auto stem_edges = [&](int sx, double y, int& l, int& r) {
+        l = r = sx;
+        while (ink(l - 1, int(y)) && sx - l < 0.4 * u) l--;
+        while (ink(r + 1, int(y)) && r - sx < 0.4 * u) r++;
+    };
+    // Flags or beams across a column beside the stem, near its far end. The staff lines come out
+    // (put back where ink runs on above and below them: inside a beam), and rows by another
+    // notehead are skipped (a stem shared down through a second head). A run 0.28 to 0.85
+    // spaces thick is a flag or beam, up to 1.5 two (a line put back between two beams); longer
+    // is something else (a barline beside it).
+    cv::Mat lines_out, beams_back, clean;
+    cv::bitwise_and(bw, ~gl, lines_out);
+    cv::morphologyEx(lines_out, beams_back, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, int(u * 0.35) | 1}));
+    clean = lines_out | (beams_back & gl);
+    auto clean_ink = [&](int x, int y) { return x >= 0 && y >= 0 && x < clean.cols && y < clean.rows && clean.at<uint8_t>(y, x); };
+    std::vector<cv::Point2d> centres_roi;  // every head found, filled in below
+    std::vector<std::array<double, 3>> geo;  // per head in `out`: its centre row, left and right, roi
+    auto near_head = [&](double x, double y) {
+        for (auto& c : centres_roi)
+            if (std::abs(c.x - x) < 0.8 * u && std::abs(c.y - y) < 0.6 * u) return true;
+        return false;
+    };
+    // sl, sr: the stem's edges; end: its far end's row; head_edge: where the head's rows begin;
+    // dir: -1 for a stem up, 1 down. Most runs down a column 0.25 or 0.4 spaces out from either
+    // edge, from just past the end to 2 spaces in (columns with a longer run left out); at most 2.
+    auto flag_count = [&](int sl, int sr, double end, double head_edge, int dir) {
+        int best = 0;
+        for (double off : {0.25, 0.4}) {
+            for (int side : {-1, 1}) {
+                int x = int((side > 0 ? sr : sl) + side * off * u), runs = 0, len = 0;
+                auto close_run = [&] {
+                    if (len >= 0.28 * u && len <= 0.85 * u) runs += 1;
+                    else if (len > 0.85 * u && len <= 1.5 * u) runs += 2;
+                    else if (len > 1.5 * u) runs += 10;
+                    len = 0;
+                };
+                double from = end + dir * 0.3 * u;
+                double to = dir < 0 ? std::min(end + 2.0 * u, head_edge) : std::max(end - 2.0 * u, head_edge);
+                for (double y = from; dir < 0 ? y <= to : y >= to; y -= dir) {
+                    if (!near_head(x, y) && clean_ink(x, int(y))) len++;
+                    else close_run();
+                }
+                close_run();
+                if (runs < 10) best = std::max(best, runs);
+            }
+        }
+        return std::min(best, 2);
+    };
     for (int i = 1; i < n; i++) {
         double bx = stats.at<int>(i, cv::CC_STAT_LEFT), by = stats.at<int>(i, cv::CC_STAT_TOP);
         double w = stats.at<int>(i, cv::CC_STAT_WIDTH), h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
@@ -122,7 +201,51 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             head.position = five.find_position_in_unit_sizes(box);
             // The picture is centred on the line or space the head sits on.
             head.crop = shape_crop(gray, x, five.y[4] - (head.position - 1) * head.unit / 2, head.unit);
-            if (!head.crop.empty()) out.push_back(std::move(head));
+            if (!head.crop.empty()) {
+                out.push_back(std::move(head));
+                geo.push_back({cy, double(bx), double(bx + w)});
+                centres_roi.push_back({bx + w / 2, cy});
+            }
+        }
+    }
+    // Each head's length from the ink (for the rhythm check), once every head is known.
+    for (size_t j = 0; j < out.size(); j++) {
+        auto& hd = out[j];
+        // Its stem: up from its right side or down from its left, at least 2.5 spaces long
+        // (through the chord's other heads) and a space past this one; the longer way past it.
+        double rcy = geo[j][0], left = geo[j][1], right = geo[j][2];
+        double best_ext = 0, tip = rcy;
+        int sx = -1;
+        int up_x = stem_col(int(right - 0.35 * u), int(right + 0.2 * u), rcy);
+        if (up_x >= 0) {
+            double top = trace(up_x, rcy, -1), bot = trace(up_x, rcy, 1);
+            if (bot - top >= 2.5 * u && rcy - top >= 1.0 * u) best_ext = rcy - top, tip = top, sx = up_x, hd.stem = 1;
+        }
+        int down_x = stem_col(int(left - 0.2 * u), int(left + 0.35 * u), rcy);
+        if (down_x >= 0) {
+            double top = trace(down_x, rcy, -1), bot = trace(down_x, rcy, 1);
+            if (bot - top >= 2.5 * u && bot - rcy >= 1.0 * u && bot - rcy > best_ext) tip = bot, sx = down_x, hd.stem = -1;
+        }
+        if (hd.stem) {
+            // The stem's width where it's narrowest between head and end (a flag widens its end).
+            int sl = sx, sr = sx, w = 1 << 30;
+            for (double f : {0.35, 0.5, 0.65}) {
+                int l, r;
+                stem_edges(sx, rcy + (tip - rcy) * f, l, r);
+                if (r - l < w) w = r - l, sl = l, sr = r;
+            }
+            hd.flags = flag_count(sl, sr, tip, hd.stem == 1 ? rcy - 0.8 * u : rcy + 0.8 * u, hd.stem == 1 ? -1 : 1);
+        }
+        // A dot: right of the head, in its space or (on a line) the space above.
+        for (int k = 1; k < ns; k++) {
+            double dx = scentroids.at<double>(k, 0), dy = scentroids.at<double>(k, 1);
+            double dw = sstats.at<int>(k, cv::CC_STAT_WIDTH), dh = sstats.at<int>(k, cv::CC_STAT_HEIGHT);
+            double da = sstats.at<int>(k, cv::CC_STAT_AREA);
+            if (dx < right + 0.15 * u || dx > right + 1.2 * u || dy < rcy - 0.8 * u || dy > rcy + 0.35 * u) continue;
+            if (dw < 0.18 * u || dh < 0.18 * u || dw > 0.6 * u || dh > 0.6 * u || da < 0.45 * dw * dh) continue;
+            if (std::max(dw, dh) > 1.8 * std::min(dw, dh)) continue;
+            hd.dotted = true;
+            break;
         }
     }
     return out;

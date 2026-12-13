@@ -164,7 +164,8 @@ extension StaffReader {
             var out = symbols
             for s in staves {
                 if let read = symbols[s.index] {
-                    let long = fitLongBars(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+                    let inked = fitBarsByInk(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+                    let long = fitLongBars(inked, on: s, bar: bar)
                     out[s.index] = fitShortBars(long, on: s, bar: bar)
                 }
             }
@@ -190,6 +191,85 @@ extension StaffReader {
         }
         guard let best, best.whole >= whole(usual, common), best.whole > 0 else { return usual }
         return best.out
+    }
+
+    /// The rhythm check: a note's length from its ink (`StaffImage.Notehead.inkLength`: hollow
+    /// or filled, stem, flags or beams, dot), as the shapes check its pitch. In a bar between two
+    /// barlines that isn't the hymn's bar, the notes whose ink says another length than the reader
+    /// read take the ink's: all of them, if that makes the bar whole, else the one note (or one
+    /// chord's notes) whose change alone does, if only one does. A chord changes only as a whole. Bars that add up stay as read: the
+    /// ink misses a thin flag or finds a stray dot now and then (on 30 of Trevor's photos it agreed
+    /// with the reader on 80% of notes, most of the rest its misses), and only a bar that doesn't
+    /// add up says the reader went wrong. Near the Cross (484): dotted quarters read as quarters.
+    static func fitBarsByInk(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
+        let grandStaff = staff.isGrandStaff
+        guard !staff.noteheads.isEmpty else { return symbols }
+        var out = symbols
+        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard var now = lengths(out) else { return symbols }
+        let bassStaff = !grandStaff && symbols.first { $0.rhythm.hasPrefix("clef_") }?.rhythm.hasPrefix("clef_F") == true
+        let rhythms: [Rational: String] = [Rational(1): "note_1", Rational(3, 4): "note_2.", Rational(1, 2): "note_2",
+                                           Rational(3, 8): "note_4.", Rational(1, 4): "note_4", Rational(3, 16): "note_8.",
+                                           Rational(1, 8): "note_8", Rational(3, 32): "note_16.", Rational(1, 16): "note_16"]
+        // The ink's rhythm for a note, if its notehead (on its half, across from it, on its line or
+        // space) says another length than the reader's.
+        func inked(_ p: StaffSymbol) -> String? {
+            guard p.rhythm.hasPrefix("note"), let read = Melody.duration(of: p.rhythm), let length = inkLength(p),
+                  length != read else { return nil }
+            // Never take flags away: a flag the ink missed (thin, or on a stem two voices share) is
+            // its commonest mistake; one the reader saw is almost always there (618's sixteenths).
+            func undotted(_ r: Rational, _ dotted: Bool) -> Rational { dotted ? r * Rational(2, 3) : r }
+            let readBase = undotted(read, p.rhythm.contains(".")), inkBase = undotted(length, rhythms[length]?.contains(".") == true)
+            if readBase <= Rational(1, 8), inkBase > readBase { return nil }
+            return rhythms[length]
+        }
+        func inkLength(_ p: StaffSymbol) -> Rational? {
+            guard p.rhythm.hasPrefix("note"), let step = Melody.step(pitch: p.pitch),
+                  let at = staff.pagePoint(x: Double(p.x), y: Double(p.y)) else { return nil }
+            let lower = grandStaff && p.position.hasPrefix("lower")
+            let heads = staff.noteheads.filter { $0.lower == lower && abs($0.page.x - at.x) < $0.unit
+                && ShapeCheck.step($0, bass: grandStaff ? lower : bassStaff) == step }
+            return heads.count == 1 ? heads[0].inkLength : nil
+        }
+        for k in cuts.indices.dropFirst() where now[k] != bar {
+            // The bar's notes the ink would change, by chord.
+            // A chord changes only if the ink reads every one of its notes, all the same length (in
+            // these hymns a chord's voices move together): one head misread (an accidental beside it
+            // looks like a hollow head) would otherwise split the chord and cut the tune's note short.
+            var chords: [[Int]] = []
+            var joining = false
+            for i in cuts[k - 1] + 1 ..< cuts[k] {
+                if out[i].rhythm == "chord" { joining = true; continue }
+                if joining, !chords.isEmpty { chords[chords.count - 1].append(i) } else { chords.append([i]) }
+                joining = false
+            }
+            let groups: [[(Int, String)]] = chords.compactMap { c in
+                let lengths = c.map { inkLength(out[$0]) }
+                guard let first = lengths.first ?? nil, lengths.allSatisfy({ $0 == first }) else { return nil }
+                let change = c.compactMap { i in inked(out[i]).map { (i, $0) } }
+                return change.isEmpty ? nil : change
+            }
+            guard !groups.isEmpty else { continue }
+            func applied(_ changes: [(Int, String)]) -> [StaffSymbol] {
+                var t = out
+                for (i, r) in changes { t[i].rhythm = r }
+                return t
+            }
+            let all = applied(groups.flatMap { $0 })
+            if let l = lengths(all), l[k] == bar { out = all; now = l; continue }
+            let fits = groups.compactMap { g -> ([StaffSymbol], [Rational])? in
+                let t = applied(g)
+                guard let l = lengths(t), l[k] == bar else { return nil }
+                return (t, l)
+            }
+            if fits.count == 1 { out = fits[0].0; now = fits[0].1 }
+        }
+        return out
     }
 
     /// Notes read too short: on a 172 phone scan a quarter-note chord read as sixteenths, and a
