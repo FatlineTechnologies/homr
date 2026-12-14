@@ -187,6 +187,35 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         if (w < 0.75 * u || w > 2.2 * u || h < 0.6 * u || h > 2.8 * u || area < 0.35 * w * h) continue;
         double edge = std::min(h * 0.27, 0.55 * u);
         std::vector<double> centres = h <= 1.5 * u ? std::vector<double>{by + h / 2} : std::vector<double>{by + edge, by + h - edge};
+        // Two heads stacked on one stem are a third or more apart (a second sits beside). If the
+        // cut lands them a step apart, one is off: a triangle's thin tip comes out with the stems
+        // and lines, so its blob starts low (476's pickup, a DO triangle on E flat over the alto's
+        // C, read D over C). Move the one whose move best fits the blob's top and bottom.
+        if (centres.size() == 2) {
+            double x = x0 + bx + w / 2;
+            const StaffPoint p = point_at(staff, x);
+            if (p.y.size() == 5 || p.y.size() == 10) {
+                auto pos_of = [&](double cy, bool& lower, StaffPoint& five) {
+                    double y = y0 + cy;
+                    lower = p.y.size() == 10 && y > (p.y[4] + p.y[5]) / 2;
+                    five = StaffPoint(p.x, std::vector<double>(p.y.begin() + (lower ? 5 : 0), p.y.begin() + (lower ? 10 : 5)), p.angle);
+                    RBox box = RBox::rotated(cv::RotatedRect(cv::Point2f(float(x), float(y)), cv::Size2f(float(w), float(u)), 0), {});
+                    return five.find_position_in_unit_sizes(box);
+                };
+                bool l1, l2;
+                StaffPoint f1 = p, f2 = p;
+                int p1 = pos_of(centres[0], l1, f1), p2 = pos_of(centres[1], l2, f2);
+                if (l1 == l2 && p1 - p2 == 1) {
+                    double hu = f1.average_unit_size / 2;
+                    auto y_of = [&](int pos) { return f1.y[4] - (pos - 1) * hu - y0; };  // roi rows
+                    // The blob each choice would make: half a space above the top head's centre
+                    // to half a space below the bottom one's.
+                    auto miss = [&](int top, int bot) { return std::abs(y_of(top) - hu - by) + std::abs(y_of(bot) + hu - (by + h)); };
+                    if (miss(p1 + 1, p2) <= miss(p1, p2 - 1)) centres[0] = y_of(p1 + 1);
+                    else centres[1] = y_of(p2 - 1);
+                }
+            }
+        }
         for (double cy : centres) {
             double x = x0 + bx + w / 2, y = y0 + cy;
             const StaffPoint p = point_at(staff, x);

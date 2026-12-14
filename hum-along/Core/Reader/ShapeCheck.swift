@@ -264,7 +264,8 @@ struct ShapeCheck {
     ///   E4 and missed the C5 above it on the same stem, so the melody began on the alto;
     /// - a whole first chord between the clef and homr's first note: on 243 and 425 it took the
     ///   pickup, set close to the time signature, for part of it, and the melody began a note
-    ///   late. The chord goes in as a half note if its top head is hollow, else a quarter; every
+    ///   late (476: its pickup half note, the soprano's DO on E flat touching the alto's LA). The
+    ///   chord goes in as a half note if its top head is hollow, else a quarter; every
     ///   voice moves along with it, so the parts stay together.
     /// Run on the symbols, before the timing (with `notesForRests`).
     func notesForMissedHeads(_ symbols: [StaffSymbol], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> [StaffSymbol] {
@@ -337,7 +338,11 @@ struct ShapeCheck {
                     // Both halves of a grand staff; on a staff of its own, soprano and alto (477 in
                     // the dotted-header book: one stray head over its fourth line's first note).
                     let complete = staff.isGrandStaff ? chord.contains(where: \.lower) : chord.count >= 2
-                    if let top, complete, chord.allSatisfy(agrees) {
+                    // The top head (the melody's first note) agrees, and every other one, or all
+                    // but one of three or more: a hollow head cut by ledger lines can read as
+                    // another shape (476's pickup: the alto's hollow LA square on middle C).
+                    let disagree = chord.filter { !agrees($0) }.count
+                    if let top, complete, agrees(top), disagree == 0 || (disagree == 1 && chord.count >= 3) {
                         let rhythm = top.looksHollow ? "note_2" : "note_4"
                         let like = symbols[firstGroup.first(where: isNote)!]
                         let heads = chord.sorted { ($0.lower ? 0 : 1, Self.step($0, bass: $0.lower)) > ($1.lower ? 0 : 1, Self.step($1, bass: $1.lower)) }
