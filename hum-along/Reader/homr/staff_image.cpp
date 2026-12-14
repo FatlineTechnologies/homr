@@ -221,6 +221,76 @@ cv::Mat remove_black_contours_at_edges_of_image(cv::Mat gray, double unit) {
     return gray;
 }
 
+// Nothing is printed past a staff's closing barline but the page: on a spiral book the binding's
+// rings sit in the 2-space margin homr keeps, and read as a whole-note chord and a double barline
+// after it (85 Communion Prayer, Dec 14 2026). Whiten what lies past a barline near the right end
+// once the staff lines stop there. Where the lines go on past the last barline (the photo or the
+// gutter cuts the staff, 618), or there is no barline, leave the image as it is: cutting into that
+// changed how the last note read.
+cv::Mat clear_past_closing_barline(cv::Mat gray, double uu) {
+    int W = gray.cols, H = gray.rows;
+    if (uu < 2 || W < 10 * uu) return gray;
+    cv::Mat dark = gray < 128;
+    auto frac = [&](int x0, int x1, int y0, int y1) {
+        x0 = std::clamp(x0, 0, W); x1 = std::clamp(x1, 0, W); y0 = std::clamp(y0, 0, H); y1 = std::clamp(y1, 0, H);
+        if (x1 <= x0 || y1 <= y0) return 0.0;
+        return cv::countNonZero(dark(cv::Rect(x0, y0, x1 - x0, y1 - y0))) / double((x1 - x0) * (y1 - y0));
+    };
+    // The staff lines: rows mostly dark in a stretch before the end.
+    int lx0 = int(W - 5 * uu), lx1 = int(W - 2.5 * uu);
+    std::vector<std::pair<int, int>> lines;
+    for (int y = 0; y < H; ++y) {
+        if (frac(lx0, lx1, y, y + 1) < 0.4) continue;
+        if (!lines.empty() && y <= lines.back().second + 1) lines.back().second = y;
+        else lines.push_back({y, y});
+    }
+    if (lines.size() < 4) return gray;
+    // The top staff's lines: evenly spaced, under a unit apart (homr's unit is about two spaces
+    // here). A note or a slope can hide one, so four of the five will do.
+    auto mid = [&](size_t k) { return (lines[k].first + lines[k].second) / 2.0; };
+    std::vector<double> gaps;
+    for (size_t k = 0; k + 1 < lines.size(); ++k) {
+        double g = mid(k + 1) - mid(k);
+        if (g >= 3 && g <= uu) gaps.push_back(g);
+    }
+    if (gaps.size() < 3) return gray;
+    std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
+    double sp = gaps[gaps.size() / 2];
+    std::vector<std::pair<int, int>> five;
+    for (size_t k = 0; k < lines.size() && five.empty(); ++k) {
+        std::vector<std::pair<int, int>> run{lines[k]};
+        int steps = 0;
+        bool skipped = false;
+        for (size_t m = k + 1; m < lines.size() && steps < 4; ++m) {
+            double g = (mid(m) - mid(m - 1)) / sp;
+            if (g > 0.75 && g < 1.3) steps += 1;
+            else if (g > 1.75 && g < 2.3 && !skipped && steps <= 2) steps += 2, skipped = true;
+            else break;
+            run.push_back(lines[m]);
+        }
+        if (steps == 4) five = run;
+    }
+    if (five.empty()) return gray;
+    int top = five.front().first, bot = five.back().second + 1;
+    // The rightmost barline in the last 4 units: a column dark from the top line to the bottom.
+    int xb = -1;
+    for (int x = W - 1; x >= int(W - 4 * uu); --x)
+        if (frac(x, x + 1, top, bot) >= 0.9) { xb = x; break; }
+    if (xb < 0) return gray;
+    // Do the lines stop there?
+    int rx0 = int(xb + std::max(2.0, 0.5 * sp)), rx1 = int(xb + 2 * sp);
+    if (rx1 > W) return gray;
+    std::vector<double> after;
+    for (auto& [a, b] : five) after.push_back(frac(rx0, rx1, a, b + 1));
+    std::sort(after.begin(), after.end());
+    if (after[2] >= 0.5) return gray;
+    // Paper colour, not white: a stark white block nudged other readings (472's meter).
+    cv::Mat row = gray.reshape(1, 1).clone();
+    std::nth_element(row.begin<uchar>(), row.begin<uchar>() + row.cols / 2, row.end<uchar>());
+    gray(cv::Rect(rx0, 0, W - rx0, H)).setTo(row.at<uchar>(0, row.cols / 2));
+    return gray;
+}
+
 }  // namespace
 
 StaffRegions::StaffRegions(const std::vector<MultiStaff>& staffs) {
@@ -265,6 +335,7 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
     img = crop_and_top(img, r2[0], r2[1], r2[2], r2[3], tl2);
     if (img.empty()) throw std::runtime_error("staff cropped to nothing");
     img = remove_black_contours_at_edges_of_image(img, staff.average_unit_size);
+    img = clear_past_closing_barline(img, u * scale);
     cv::Size before = img.size();
     cv::Mat resized;
     cv::resize(img, resized, dims);
