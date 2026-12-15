@@ -313,6 +313,9 @@ struct ShapeCheck {
                 .min(by: { abs($0.page.x - at.x) < abs($1.page.x - at.x) }) else { continue }
             let above = staff.noteheads.filter { h in
                 !h.lower && abs(h.page.x - own.page.x) < 0.5 * h.unit && (s0 + 2...s0 + 9).contains(Self.step(h, bass: false))
+                    // Not the beam's end at the top of the note's own stem (439's "devo-", an A flat
+                    // an octave up): a head on a stem going up has that stem above it, not below.
+                    && !(own.stem == 1 && h.stem == -1)
             }
             guard let head = above.min(by: { Self.step($0, bass: false) < Self.step($1, bass: false) }), agrees(head) else { continue }
             added.append((group.last!, note(head, like: symbols[i], rhythm: symbols[i].rhythm, position: "upper")))
