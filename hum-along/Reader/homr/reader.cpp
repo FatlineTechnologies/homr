@@ -177,6 +177,29 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         }
         return std::min(best, 2);
     };
+    // A flag drawn as a thin curve beside the stem (the dec9 book's eighths, up and down): a
+    // column beside the stem runs down it for two spaces or more, so flag_count takes it for a
+    // barline. Flags hang right and leave the stem near its end: ink joined to the stem's right
+    // side, 0.3 spaces wide, within 1.5 spaces of the end (the stem runs on past a curled flag's
+    // foot), then, row by row toward the head, ink 0.25 to 1 space right of the stem on 0.6
+    // spaces of rows (the curve bows away from the stem; nearer is the stem's own wobble). A
+    // barline beside a stem doesn't join it at the end; rows by another notehead are skipped.
+    auto hugging_flag = [&](int sr, double end, double head_edge, int dir) {
+        bool joined = false;
+        for (double y = end; std::abs(y - end) <= 1.5 * u && !joined; y -= dir) {
+            int x = sr + 1;
+            while (clean_ink(x, int(y)) && x - sr < u) x++;
+            joined = x - sr >= 0.3 * u;
+        }
+        double rows = 0;
+        double to = dir < 0 ? std::min(end + 3.0 * u, head_edge) : std::max(end - 3.0 * u, head_edge);
+        for (double y = end; dir < 0 ? y <= to : y >= to; y -= dir) {
+            if (near_head(sr + 0.4 * u, y)) continue;
+            for (int x = sr + int(0.25 * u); x - sr <= 1.0 * u; x++)
+                if (clean_ink(x, int(y))) { rows += 1; break; }
+        }
+        return joined && rows >= 0.6 * u ? 1 : 0;
+    };
     for (int i = 1; i < n; i++) {
         double bx = stats.at<int>(i, cv::CC_STAT_LEFT), by = stats.at<int>(i, cv::CC_STAT_TOP);
         double w = stats.at<int>(i, cv::CC_STAT_WIDTH), h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
@@ -263,7 +286,9 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
                 stem_edges(sx, rcy + (tip - rcy) * f, l, r);
                 if (r - l < w) w = r - l, sl = l, sr = r;
             }
-            hd.flags = flag_count(sl, sr, tip, hd.stem == 1 ? rcy - 0.8 * u : rcy + 0.8 * u, hd.stem == 1 ? -1 : 1);
+            double head_edge = hd.stem == 1 ? rcy - 0.8 * u : rcy + 0.8 * u;
+            hd.flags = flag_count(sl, sr, tip, head_edge, hd.stem == 1 ? -1 : 1);
+            if (hd.flags == 0) hd.flags = hugging_flag(sr, tip, head_edge, hd.stem == 1 ? -1 : 1);
         }
         // A dot: right of the head, in its space or (on a line) the space above.
         for (int k = 1; k < ns; k++) {
@@ -273,6 +298,20 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             if (dx < right + 0.15 * u || dx > right + 1.2 * u || dy < rcy - 0.8 * u || dy > rcy + 0.35 * u) continue;
             if (dw < 0.18 * u || dh < 0.18 * u || dw > 0.6 * u || dh > 0.6 * u || da < 0.45 * dw * dh) continue;
             if (std::max(dw, dh) > 1.8 * std::min(dw, dh)) continue;
+            // Not a curled flag's tail, cut off by a staff line taken out (the dec8 and dec9
+            // books' eighths): a dot has at most a staff line's ink above and below it, a
+            // tail's stroke runs on past it.
+            double top = sstats.at<int>(k, cv::CC_STAT_TOP), bottom = top + dh - 1;
+            auto stroke = [&](double from, int dir) {
+                int best = 0;
+                for (int x = int(dx - 0.15 * u); x <= int(dx + 0.15 * u); x++) {
+                    int len = 0;
+                    while (soft_ink(x, int(from + dir * (len + 1))) && len < u) len++;
+                    best = std::max(best, len);
+                }
+                return best;
+            };
+            if (stroke(top, -1) > 0.45 * u || stroke(bottom, 1) > 0.45 * u) continue;
             hd.dotted = true;
             break;
         }
