@@ -328,6 +328,10 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     cv::Mat image = autocrop_with_offset(input, crop_tl);
     cv::Size cropped = image.size();
     image = resize_image(image);
+    if (shows_screen_pattern(image)) {
+        image = smooth_screen_pattern(image);
+        log << "a photo of a screen: its pixel pattern smoothed\n";
+    }
     cv::Mat pre = apply_clahe(image);
     cv::Mat classes = segment(pre, segnet);
     result.classes = classes;

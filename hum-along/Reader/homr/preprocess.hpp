@@ -10,6 +10,16 @@ namespace homr {
 cv::Mat autocrop_with_offset(const cv::Mat& bgr, cv::Point& top_left);
 /// Pillow's Image.resize (bicubic, antialiased) to 1920 pixels wide, as homr does.
 cv::Mat resize_image(const cv::Mat& img);
+/// Whether a resized page is a photo of a TV or computer screen, taken close enough for its pixels
+/// to show as a ripple of fine lines over the paper (a tester's photos, Dec 14 2026). Measured on the
+/// blank paper: the two screen photos' ripple is 60% in its six strongest frequencies, none of
+/// the 211 test photos of books over 27%.
+bool shows_screen_pattern(const cv::Mat& bgr);
+/// The page with that ripple smoothed away: it read as stems and staff lines (On Jordan's Stormy
+/// Banks: 22 of 39 melody notes wrong before, 2 after). Blurred only until the blank paper is
+/// clean: photos of a whole page have small notes and a finer ripple, and the blur a tester's close-ups
+/// need (2.5) took Count Your Blessings from 98% of its melody notes right to 41%.
+cv::Mat smooth_screen_pattern(const cv::Mat& bgr);
 /// Grayscale + CLAHE (clip 1, 8 × 8 tiles).
 cv::Mat apply_clahe(const cv::Mat& bgr);
 
