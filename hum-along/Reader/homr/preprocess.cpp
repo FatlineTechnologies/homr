@@ -284,8 +284,38 @@ bool shows_screen_pattern(const cv::Mat& bgr) {
 }
 
 cv::Mat smooth_screen_pattern(const cv::Mat& bgr) {
+    // The blank paper: of the brighter half of the page, the half with the least ink.
+    auto gray_of = [](const cv::Mat& m) {
+        cv::Mat gray, g;
+        cv::cvtColor(m, gray, cv::COLOR_BGR2GRAY);
+        gray.convertTo(g, CV_32F);
+        return g;
+    };
+    const int B = 32;
+    cv::Mat page = gray_of(bgr), broad;
+    cv::GaussianBlur(page, broad, {0, 0}, 5);
+    auto ripple = [&](const cv::Mat& g, cv::Rect r) {
+        cv::Scalar m, sd;
+        cv::meanStdDev(g(r) - broad(r), m, sd);
+        return sd[0] / std::max(cv::mean(page(r))[0], 1.0);
+    };
+    std::vector<std::pair<double, cv::Rect>> paper;
+    for (int y = 0; y + B <= page.rows; y += B)
+        for (int x = 0; x + B <= page.cols; x += B) paper.push_back({-cv::mean(page(cv::Rect(x, y, B, B)))[0], {x, y, B, B}});
+    auto by_value = [](auto& a, auto& b) { return a.first < b.first; };
+    std::sort(paper.begin(), paper.end(), by_value);
+    paper.resize(paper.size() / 2);
+    for (auto& p : paper) p.first = ripple(page, p.second);
+    std::sort(paper.begin(), paper.end(), by_value);
+    paper.resize(paper.size() / 2);
     cv::Mat out;
-    cv::GaussianBlur(bgr, out, {0, 0}, 2.5);
+    for (double sigma : {1.2, 1.5, 1.8, 2.1, 2.5}) {
+        cv::GaussianBlur(bgr, out, {0, 0}, sigma);
+        cv::Mat g = gray_of(out);
+        std::vector<float> left;
+        for (auto& p : paper) left.push_back(float(ripple(g, p.second)));
+        if (median_of(left) < 0.012f) break;
+    }
     return out;
 }
 

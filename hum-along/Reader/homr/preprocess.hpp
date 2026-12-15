@@ -16,7 +16,9 @@ cv::Mat resize_image(const cv::Mat& img);
 /// the 211 test photos of books over 27%.
 bool shows_screen_pattern(const cv::Mat& bgr);
 /// The page with that ripple smoothed away: it read as stems and staff lines (On Jordan's Stormy
-/// Banks: 22 of 39 melody notes wrong before, 1 after).
+/// Banks: 22 of 39 melody notes wrong before, 2 after). Blurred only until the blank paper is
+/// clean: photos of a whole page have small notes and a finer ripple, and the blur a tester's close-ups
+/// need (2.5) took Count Your Blessings from 98% of its melody notes right to 41%.
 cv::Mat smooth_screen_pattern(const cv::Mat& bgr);
 /// Grayscale + CLAHE (clip 1, 8 × 8 tiles).
 cv::Mat apply_clahe(const cv::Mat& bgr);
