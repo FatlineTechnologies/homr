@@ -159,7 +159,7 @@ extension StaffReader {
     /// quarters, most bars came to five beats, and only a bar of six let the hollow ones grow.
     static func fittedBars(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int? = nil) -> [Int: [StaffSymbol]] {
         let bars = staves.compactMap { s in symbols[s.index].map { Melody.barlines($0, grandStaff: s.isGrandStaff) } }
-        guard let common = commonBar(bars) else { return symbols }
+        guard let common = commonBar(bars) ?? innerBar(bars, beats: codeBeats) else { return symbols }
         func fitted(_ bar: Rational) -> [Int: [StaffSymbol]] {
             var out = symbols
             for s in staves {
@@ -1051,6 +1051,21 @@ extension StaffReader {
         let ranked = all.sorted { $0.value > $1.value }
         guard let top = ranked.first, ranked.count < 2 || top.value * 2 >= ranked[1].value * 3 else { return nil }
         return top.key
+    }
+
+    /// Where no length is common enough for that: without each line's last bar, which the line's
+    /// end often breaks, the length most of the others have, if at least three do and the pitch
+    /// code's beats allow it (the 2059 photo's 4½: three of its four inner bars).
+    static func innerBar(_ bars: [[Rational]], beats: Int?) -> Rational? {
+        guard let beats, beats > 0 else { return nil }
+        var counts: [Rational: Int] = [:]
+        for line in bars {
+            for (a, b) in zip(line, line.dropFirst()).dropLast() where a < b { counts[b - a, default: 0] += 1 }
+        }
+        let allowed = [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
+        guard let best = counts.max(by: { $0.value < $1.value }), best.value >= 3,
+              best.value * 2 > counts.values.reduce(0, +), allowed.contains(best.key) else { return nil }
+        return best.key
     }
 
     /// Lone staffs that are the back of the page showing through: one nearly touching another
