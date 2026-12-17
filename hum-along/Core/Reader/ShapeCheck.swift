@@ -301,6 +301,30 @@ struct ShapeCheck {
         let upper = { (i: Int) in symbols[i].position.hasPrefix("upper") }
         var added: [(after: Int, symbol: StaffSymbol)] = []
 
+        // The same where homr put the lone note on a line or space with no head (the 2130 photo's
+        // D4 read as B3, its A4 missed), or the page reader missed the lone note's head (1866's G4
+        // under an E5 with a stem of its own): the top one of the heads right there, if every one
+        // agrees with its shape, its stem goes up, and it is too far above the note to be the
+        // note itself misplaced.
+        func sopranoOverMisplaced(at: CGPoint, step s0: Int) -> (head: StaffImage.Notehead, ownStem: Bool)? {
+            let column = staff.noteheads.filter { !$0.lower && (-2...12).contains($0.position) && abs($0.page.x - at.x) < $0.unit }
+                .sorted { $0.position < $1.position }
+            guard let top = column.last, column.count <= 2, top.stem == 1, column.allSatisfy(agrees),
+                  (s0 + 4...s0 + 9).contains(Self.step(top, bass: false)) else { return nil }
+            // With two heads the lower one is the note's own: a third or more under the top one.
+            if column.count == 2, top.position - column[0].position < 2 || abs(Self.step(column[0], bass: false) - s0) > 2 { return nil }
+            return (top, column.count == 1 || column[0].stem == -1)
+        }
+
+        // A soprano as long as the note under it; on a stem of its own it can be held while the
+        // alto moves (1866's quarters over the alto's eighths): the ink's length, if longer.
+        func soprano(_ head: StaffImage.Notehead, over s: StaffSymbol, ownStem: Bool) -> StaffSymbol {
+            var rhythm = s.rhythm
+            if ownStem, let ink = head.inkLength, let read = Melody.duration(of: rhythm), ink > read,
+               let r = StaffReader.inkRhythms[ink] { rhythm = r }
+            return note(head, like: s, rhythm: rhythm, position: "upper")
+        }
+
         // The soprano over a lone treble note, on its stem (within 0.7 of a space across), a
         // third to a tenth above it.
         for group in groups {
@@ -310,7 +334,12 @@ struct ShapeCheck {
             // The note's own head (homr's place can be a space off: 250's E4), then the heads on
             // its stem.
             guard let own = staff.noteheads.filter({ !$0.lower && Self.step($0, bass: false) == s0 && abs($0.page.x - at.x) < Self.reach * $0.unit })
-                .min(by: { abs($0.page.x - at.x) < abs($1.page.x - at.x) }) else { continue }
+                .min(by: { abs($0.page.x - at.x) < abs($1.page.x - at.x) }) else {
+                if let (head, ownStem) = sopranoOverMisplaced(at: at, step: s0) {
+                    added.append((group.last!, soprano(head, over: symbols[i], ownStem: ownStem)))
+                }
+                continue
+            }
             let above = staff.noteheads.filter { h in
                 !h.lower && abs(h.page.x - own.page.x) < 0.5 * h.unit && (s0 + 2...s0 + 9).contains(Self.step(h, bass: false))
                     // Not the beam's end at the top of the note's own stem (439's "devo-", an A flat
@@ -318,7 +347,7 @@ struct ShapeCheck {
                     && !(own.stem == 1 && h.stem == -1)
             }
             guard let head = above.min(by: { Self.step($0, bass: false) < Self.step($1, bass: false) }), agrees(head) else { continue }
-            added.append((group.last!, note(head, like: symbols[i], rhythm: symbols[i].rhythm, position: "upper")))
+            added.append((group.last!, soprano(head, over: symbols[i], ownStem: own.stem == -1)))
         }
 
         // A first chord homr skipped: heads more than a space past the clef and before its first
@@ -345,7 +374,9 @@ struct ShapeCheck {
                     // but one of three or more: a hollow head cut by ledger lines can read as
                     // another shape (476's pickup: the alto's hollow LA square on middle C).
                     let disagree = chord.filter { !agrees($0) }.count
-                    if let top, complete, agrees(top), disagree == 0 || (disagree == 1 && chord.count >= 3) {
+                    // The top head's stem goes up, as a soprano's does: the key signature's last sharp
+                    // (the 2059 photo, an A5) and a flat (1874's E5) passed for heads, with none.
+                    if let top, complete, top.stem == 1, agrees(top), disagree == 0 || (disagree == 1 && chord.count >= 3) {
                         let rhythm = top.looksHollow ? "note_2" : "note_4"
                         let like = symbols[firstGroup.first(where: isNote)!]
                         let heads = chord.sorted { ($0.lower ? 0 : 1, Self.step($0, bass: $0.lower)) > ($1.lower ? 0 : 1, Self.step($1, bass: $1.lower)) }
