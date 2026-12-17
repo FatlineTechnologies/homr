@@ -14,6 +14,10 @@ struct StaffNotehead {
     bool lower = false;   // on the bass half of a grand staff
     int position = 0;     // staff position: 1 = bottom line, 2 = the space above it, ...
     std::vector<uint8_t> crop;  // 32 × 32 gray, 1.6 staff spaces square, centred on its line or space
+    // Its length from the ink, for the rhythm check (StaffReader.fitBarsByInk):
+    int stem = 0;         // 1: a stem up from its right side, -1: down from its left, 0: none found
+    int flags = 0;        // flags or beams at the stem's far end (0 with no stem)
+    bool dotted = false;  // a dot just right of it, in its space or the one above
 };
 
 struct ReadStaff {

@@ -159,13 +159,14 @@ extension StaffReader {
     /// quarters, most bars came to five beats, and only a bar of six let the hollow ones grow.
     static func fittedBars(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int? = nil) -> [Int: [StaffSymbol]] {
         let bars = staves.compactMap { s in symbols[s.index].map { Melody.barlines($0, grandStaff: s.isGrandStaff) } }
-        guard let common = commonBar(bars) else { return symbols }
+        guard let common = commonBar(bars) ?? innerBar(bars, beats: codeBeats) else { return symbols }
         func fitted(_ bar: Rational) -> [Int: [StaffSymbol]] {
             var out = symbols
             for s in staves {
                 if let read = symbols[s.index] {
-                    let long = fitLongBars(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
-                    out[s.index] = fitShortBars(long, on: s, bar: bar)
+                    let inked = fitBarsByInk(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
+                    let long = fitLongBars(inked, on: s, bar: bar)
+                    out[s.index] = fitLeftoverBars(fitShortBars(long, on: s, bar: bar), on: s, bar: bar)
                 }
             }
             return out
@@ -190,6 +191,178 @@ extension StaffReader {
         }
         guard let best, best.whole >= whole(usual, common), best.whole > 0 else { return usual }
         return best.out
+    }
+
+    /// The rhythm check: a note's length from its ink (`StaffImage.Notehead.inkLength`: hollow
+    /// or filled, stem, flags or beams, dot), as the shapes check its pitch. In a bar between two
+    /// barlines that isn't the hymn's bar, the notes whose ink says another length than the reader
+    /// read take the ink's: all of them, if that makes the bar whole, else the one note (or one
+    /// chord's notes) whose change alone does, if only one does. A chord changes only as a whole. Bars that add up stay as read: the
+    /// ink misses a thin flag or finds a stray dot now and then (on 30 of Trevor's photos it agreed
+    /// with the reader on 80% of notes, most of the rest its misses), and only a bar that doesn't
+    /// add up says the reader went wrong. Near the Cross (484): dotted quarters read as quarters.
+    static func fitBarsByInk(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
+        let grandStaff = staff.isGrandStaff
+        guard !staff.noteheads.isEmpty else { return symbols }
+        var out = symbols
+        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard var now = lengths(out) else { return symbols }
+        let bassStaff = !grandStaff && symbols.first { $0.rhythm.hasPrefix("clef_") }?.rhythm.hasPrefix("clef_F") == true
+        let rhythms: [Rational: String] = [Rational(1): "note_1", Rational(3, 4): "note_2.", Rational(1, 2): "note_2",
+                                           Rational(3, 8): "note_4.", Rational(1, 4): "note_4", Rational(3, 16): "note_8.",
+                                           Rational(1, 8): "note_8", Rational(3, 32): "note_16.", Rational(1, 16): "note_16"]
+        // The ink's rhythm for a note, if its notehead (on its half, across from it, on its line or
+        // space) says another length than the reader's.
+        func inked(_ p: StaffSymbol) -> String? {
+            guard p.rhythm.hasPrefix("note"), let read = Melody.duration(of: p.rhythm), let length = inkLength(p),
+                  length != read else { return nil }
+            // Never take flags away: a flag the ink missed (thin, or on a stem two voices share) is
+            // its commonest mistake; one the reader saw is almost always there (618's sixteenths).
+            func undotted(_ r: Rational, _ dotted: Bool) -> Rational { dotted ? r * Rational(2, 3) : r }
+            let readBase = undotted(read, p.rhythm.contains(".")), inkBase = undotted(length, rhythms[length]?.contains(".") == true)
+            if readBase <= Rational(1, 8), inkBase > readBase { return nil }
+            return rhythms[length]
+        }
+        func inkLength(_ p: StaffSymbol) -> Rational? {
+            guard p.rhythm.hasPrefix("note"), let step = Melody.step(pitch: p.pitch),
+                  let at = staff.pagePoint(x: Double(p.x), y: Double(p.y)) else { return nil }
+            let lower = grandStaff && p.position.hasPrefix("lower")
+            let heads = staff.noteheads.filter { $0.lower == lower && abs($0.page.x - at.x) < $0.unit
+                && ShapeCheck.step($0, bass: grandStaff ? lower : bassStaff) == step }
+            return heads.count == 1 ? heads[0].inkLength : nil
+        }
+        for k in cuts.indices.dropFirst() where now[k] != bar {
+            // The bar's notes the ink would change, by chord.
+            // A chord changes only if the ink reads every one of its notes, all the same length (in
+            // these hymns a chord's voices move together): one head misread (an accidental beside it
+            // looks like a hollow head) would otherwise split the chord and cut the tune's note short.
+            var chords: [[Int]] = []
+            var joining = false
+            for i in cuts[k - 1] + 1 ..< cuts[k] {
+                if out[i].rhythm == "chord" { joining = true; continue }
+                if joining, !chords.isEmpty { chords[chords.count - 1].append(i) } else { chords.append([i]) }
+                joining = false
+            }
+            let groups: [[(Int, String)]] = chords.compactMap { c in
+                let lengths = c.map { inkLength(out[$0]) }
+                guard let first = lengths.first ?? nil, lengths.allSatisfy({ $0 == first }) else { return nil }
+                let change = c.compactMap { i in inked(out[i]).map { (i, $0) } }
+                return change.isEmpty ? nil : change
+            }
+            guard !groups.isEmpty else { continue }
+            func applied(_ changes: [(Int, String)]) -> [StaffSymbol] {
+                var t = out
+                for (i, r) in changes { t[i].rhythm = r }
+                return t
+            }
+            let all = applied(groups.flatMap { $0 })
+            if let l = lengths(all), l[k] == bar { out = all; now = l; continue }
+            let fits = groups.compactMap { g -> ([StaffSymbol], [Rational])? in
+                let t = applied(g)
+                guard let l = lengths(t), l[k] == bar else { return nil }
+                return (t, l)
+            }
+            if fits.count == 1 { out = fits[0].0; now = fits[0].1 }
+        }
+        return out
+    }
+
+    /// The rhythm check's second pass (Dec 14 2026), for the bars nothing else made whole. A chord
+    /// may take the ink's length though some of its heads' ink couldn't be read (`fitBarsByInk`
+    /// asks for every one), and an eighth may lose a flag the ink doesn't see. First only chords
+    /// where two heads or more could be read and all agree; if those don't do it, also ones where
+    /// one could, or three or more agree against another. The fewest such chords (up to three)
+    /// that make the bar whole change, if only one choice of that many does. Left alone: a line's
+    /// last bar (hymnals split a bar between lines) and two neighbours that make one bar together
+    /// (a double barline or repeat inside a bar).
+    static func fitLeftoverBars(_ symbols: [StaffSymbol], on staff: StaffImage, bar: Rational) -> [StaffSymbol] {
+        let grandStaff = staff.isGrandStaff
+        guard !staff.noteheads.isEmpty else { return symbols }
+        var out = symbols
+        let cuts = out.indices.filter { out[$0].rhythm.contains("barline") || out[$0].rhythm.hasPrefix("repeat") }
+        func lengths(_ s: [StaffSymbol]) -> [Rational]? {
+            let ends = Melody.barlines(s, grandStaff: grandStaff)
+            guard ends.count == cuts.count else { return nil }
+            return ends.indices.map { ends[$0] - ($0 == 0 ? Rational(0) : ends[$0 - 1]) }
+        }
+        guard cuts.count > 2, var now = lengths(out) else { return symbols }
+        let bass = bassStaff(staff, symbols)
+        for k in 1 ..< cuts.count - 1 where now[k] != bar && now[k] > Rational(0) {
+            if now[k] + now[k - 1] == bar || now[k] + now[k + 1] == bar { continue }
+            var chords: [[Int]] = []
+            var joining = false
+            for i in cuts[k - 1] + 1 ..< cuts[k] {
+                if out[i].rhythm == "chord" { joining = true; continue }
+                if joining, !chords.isEmpty { chords[chords.count - 1].append(i) } else { chords.append([i]) }
+                joining = false
+            }
+            for sure in [true, false] where now[k] != bar {
+                // Per chord, the notes to change and the rhythm they take.
+                let changes: [(notes: [Int], to: String, unflags: Bool)] = chords.compactMap { c in
+                    let notes = c.filter { out[$0].rhythm.hasPrefix("note") }
+                    let read = notes.compactMap { i in inkLength(of: out[i], on: staff, bassStaff: bass).map { (i, $0) } }
+                    let votes = Dictionary(grouping: read.map(\.1)) { $0 }.mapValues(\.count)
+                    guard let most = votes.values.max(), let ink = votes.first(where: { $0.value == most })?.key, let to = inkRhythms[ink],
+                          sure ? most >= 2 && most == read.count : most == read.count || most >= 3 else { return nil }
+                    // A note whose own ink isn't known is shortened only with a known one read the
+                    // same: alone it may be a voice held over the others (dec8's 1944, a dotted half).
+                    let known = Set(read.filter { $0.1 == ink }.map { out[$0.0].rhythm })
+                    let change = notes.filter { i in
+                        guard out[i].rhythm != to, let length = Melody.duration(of: out[i].rhythm) else { return false }
+                        return length < ink || known.contains(out[i].rhythm)
+                    }
+                    // One head alone can't say a half is filled in: the hollow test misses some.
+                    if most < 2, change.contains(where: { Melody.duration(of: out[$0].rhythm)! >= Rational(1, 2) }), ink < Rational(1, 2) { return nil }
+                    // Nor take flags off in two chords at once (1944's beamed eighths, a beam missed).
+                    let unflags = most < 2 && ink > Rational(1, 8) && change.contains { Melody.duration(of: out[$0].rhythm)! <= Rational(1, 8) }
+                    return change.isEmpty ? nil : (change, to, unflags)
+                }
+                func applied(_ picks: [Int]) -> [StaffSymbol] {
+                    var t = out
+                    for p in picks { for i in changes[p].notes { t[i].rhythm = changes[p].to } }
+                    return t
+                }
+                let n = changes.count
+                for size in 1 ... 3 where size <= n {
+                    var fits: [([StaffSymbol], [Rational])] = []
+                    func pick(_ from: Int, _ picks: [Int]) {
+                        if picks.count == size {
+                            if size > 1, picks.contains(where: { changes[$0].unflags }) { return }
+                            let t = applied(picks)
+                            if let l = lengths(t), l[k] == bar { fits.append((t, l)) }
+                            return
+                        }
+                        for p in from ..< n where n - p >= size - picks.count { pick(p + 1, picks + [p]) }
+                    }
+                    pick(0, [])
+                    if fits.isEmpty { continue }
+                    if fits.count == 1 { out = fits[0].0; now = fits[0].1 }
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    /// The reader's rhythm for each length the ink can give.
+    static let inkRhythms: [Rational: String] = [
+        Rational(1): "note_1", Rational(3, 4): "note_2.", Rational(1, 2): "note_2", Rational(3, 8): "note_4.", Rational(1, 4): "note_4",
+        Rational(3, 16): "note_8.", Rational(1, 8): "note_8", Rational(3, 32): "note_16.", Rational(1, 16): "note_16"]
+
+    /// The ink's length for a note: its notehead's, the one across from it on its half of the
+    /// staff and on its line or space (nil if there isn't just one, or its ink doesn't tell).
+    static func inkLength(of p: StaffSymbol, on staff: StaffImage, bassStaff: Bool) -> Rational? {
+        guard p.rhythm.hasPrefix("note"), let step = Melody.step(pitch: p.pitch),
+              let at = staff.pagePoint(x: Double(p.x), y: Double(p.y)) else { return nil }
+        let lower = staff.isGrandStaff && p.position.hasPrefix("lower")
+        let heads = staff.noteheads.filter { $0.lower == lower && abs($0.page.x - at.x) < $0.unit
+            && ShapeCheck.step($0, bass: staff.isGrandStaff ? lower : bassStaff) == step }
+        return heads.count == 1 ? heads[0].inkLength : nil
     }
 
     /// Notes read too short: on a 172 phone scan a quarter-note chord read as sixteenths, and a
@@ -534,9 +707,10 @@ extension StaffReader {
         return Self.parts(staves, symbols: symbols, keyName: keyName, shapes: shapes)
     }
 
-    /// `readHymn` after the reading: `symbols` holds each staff's, by `StaffImage.index`.
-    static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
-                      codeBeats: Int? = nil, shapes: ShapeCheck? = nil) -> Melody.Parts {
+    /// The symbols as `parts` gives them to `fittedBars`: hymn clefs, and the notes the shapes find
+    /// for missed heads and rests; with the key.
+    static func checkedSymbols(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
+                               shapes: ShapeCheck? = nil) -> (symbols: [Int: [StaffSymbol]], key: Int?) {
         var symbols = hymnClefs(staves, symbols: symbols)
         let signature = Melody.commonKey(staves.map { symbols[$0.index]! })
         let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature) }
@@ -549,6 +723,15 @@ extension StaffReader {
                                                                   on: staff, bassStaff: bass, fifths: key)
             }
         }
+        return (symbols, key)
+    }
+
+    /// `readHymn` after the reading: `symbols` holds each staff's, by `StaffImage.index`.
+    static func parts(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
+                      codeBeats: Int? = nil, shapes: ShapeCheck? = nil) -> Melody.Parts {
+        let checked = checkedSymbols(staves, symbols: symbols, keyName: keyName, shapes: shapes)
+        var symbols = checked.symbols
+        let key = checked.key
         symbols = fittedBars(staves, symbols: symbols, codeBeats: codeBeats)
         // Again, for the rests a chord split left (`splitChord`).
         if let shapes, let key {
@@ -868,6 +1051,21 @@ extension StaffReader {
         let ranked = all.sorted { $0.value > $1.value }
         guard let top = ranked.first, ranked.count < 2 || top.value * 2 >= ranked[1].value * 3 else { return nil }
         return top.key
+    }
+
+    /// Where no length is common enough for that: without each line's last bar, which the line's
+    /// end often breaks, the length most of the others have, if at least three do and the pitch
+    /// code's beats allow it (the 2059 photo's 4½: three of its four inner bars).
+    static func innerBar(_ bars: [[Rational]], beats: Int?) -> Rational? {
+        guard let beats, beats > 0 else { return nil }
+        var counts: [Rational: Int] = [:]
+        for line in bars {
+            for (a, b) in zip(line, line.dropFirst()).dropLast() where a < b { counts[b - a, default: 0] += 1 }
+        }
+        let allowed = [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
+        guard let best = counts.max(by: { $0.value < $1.value }), best.value >= 3,
+              best.value * 2 > counts.values.reduce(0, +), allowed.contains(best.key) else { return nil }
+        return best.key
     }
 
     /// Lone staffs that are the back of the page showing through: one nearly touching another
