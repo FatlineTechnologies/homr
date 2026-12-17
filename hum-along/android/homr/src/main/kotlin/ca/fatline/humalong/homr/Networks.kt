@@ -14,7 +14,8 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 
-private val env: OrtEnvironment get() = OrtEnvironment.getEnvironment()
+/** ONNX Runtime with its telemetry off, before any network is loaded. (The app also ships without its sender: see the manifest.) */
+private val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment().apply { setTelemetry(false) } }
 
 /** [model]: an .onnx file's bytes, best mapped from the file. [keep]: keeps its memory between runs, which is faster. */
 private fun session(model: ByteBuffer, threads: Int, keep: Boolean = true): OrtSession = OrtSession.SessionOptions().use {
