@@ -6,6 +6,7 @@ import ca.fatline.humalong.core.PageImage
 import ca.fatline.humalong.core.StaffFinder
 import ca.fatline.humalong.homrport.Point
 import ca.fatline.humalong.homrport.StaffImage
+import java.nio.ByteBuffer
 
 /** A photo's pixels as the page reader takes them: 8-bit blue, green, red, row by row. */
 class BgrImage(val bytes: ByteArray, val width: Int, val height: Int)
@@ -15,8 +16,11 @@ class BgrImage(val bytes: ByteArray, val width: Int, val height: Int)
  * `humhomr` must be loaded first (`System.loadLibrary`).
  */
 internal class NativePageReader {
-    /** Gives each staff to `out`, top to bottom, and returns the log. Throws what `segnet` throws, and NoSuchElementException when there are no staffs. */
-    external fun read(bgr: ByteArray, width: Int, height: Int, segnet: Segnet, out: StaffSink): String
+    /**
+     * Gives each staff to `out`, top to bottom, and returns the log. Throws what `segnet` throws, and
+     * NoSuchElementException when there are no staffs. `tile` and `scores` are the ones `segnet` runs on.
+     */
+    external fun read(bgr: ByteArray, width: Int, height: Int, segnet: Segnet, tile: ByteBuffer, scores: ByteBuffer, out: StaffSink): String
 }
 
 /** Collects the staffs `bridge.cpp` hands over. */
@@ -51,7 +55,7 @@ class PageStaffFinder(private val segnet: Segnet, private val pixels: (PageImage
         val bgr = pixels(image)
         val sink = StaffSink()
         val log = try {
-            NativePageReader().read(bgr.bytes, bgr.width, bgr.height, segnet, sink)
+            NativePageReader().read(bgr.bytes, bgr.width, bgr.height, segnet, segnet.tile, segnet.scores, sink)
         } catch (_: NoSuchElementException) { // an answer about this picture, so another look may still be taken
             throw MusicReader.ReadFailure(MusicReader.Failure.NO_STAFFS)
         }

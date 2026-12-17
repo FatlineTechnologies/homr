@@ -9,27 +9,50 @@ namespace {
 /// A Java exception is waiting (segnet failed, or the reading was cancelled): leave read_page.
 struct JavaThrew {};
 
-const size_t TILE = size_t(3) * 320 * 320, CLASSES = size_t(320) * 320;
+const size_t PIXELS = size_t(320) * 320, TILE = 3 * PIXELS, CLASSES = 6;
 
-homr::SegnetRunner kotlin_runner(JNIEnv* env, jobject segnet) {
-    jmethodID classes = env->GetMethodID(env->GetObjectClass(segnet), "classes", "([F)[B");
-    if (!classes) throw JavaThrew();
+/// The 16-bit float of a pixel, 0 to 255: exact.
+uint16_t half(int v) {
+    if (v == 0) return 0;
+    int e = 31 - __builtin_clz(unsigned(v));
+    return uint16_t((e + 15) << 10 | (v << (10 - e) & 0x3ff));
+}
+
+/// A whole number in the order of the 16-bit floats, -0 and 0 alike.
+inline int16_t order(uint16_t h) {
+    int16_t size = int16_t(h & 0x7fff);
+    return h & 0x8000 ? int16_t(-size) : size;
+}
+
+/// Runs segnet a tile at a time, from its `tile` to its `scores` (16-bit floats, planes); the likeliest class of a pixel
+/// wins, the first of them in a tie.
+homr::SegnetRunner kotlin_runner(JNIEnv* env, jobject segnet, jobject tile, jobject scores) {
+    jmethodID run = env->GetMethodID(env->GetObjectClass(segnet), "run", "()V");
+    if (!run) throw JavaThrew();
+    auto in = static_cast<uint16_t*>(env->GetDirectBufferAddress(tile));
+    auto out = static_cast<const uint16_t*>(env->GetDirectBufferAddress(scores));
+    if (env->GetDirectBufferCapacity(tile) != jlong(2 * TILE) || env->GetDirectBufferCapacity(scores) != jlong(2 * CLASSES * PIXELS))
+        throw std::runtime_error("segnet's buffers don't match its tiles");
+    std::vector<uint16_t> halves(256);
+    for (int v = 0; v < 256; v++) halves[size_t(v)] = half(v);
     return [=](const std::vector<std::vector<float>>& batch) {
-        std::vector<std::vector<uint8_t>> out;
-        for (auto& tile : batch) {
-            jfloatArray in = env->NewFloatArray(jsize(TILE));
-            if (!in) throw JavaThrew();
-            env->SetFloatArrayRegion(in, 0, jsize(TILE), tile.data());
-            auto res = static_cast<jbyteArray>(env->CallObjectMethod(segnet, classes, in));
+        std::vector<std::vector<uint8_t>> all;
+        for (auto& pixels : batch) {
+            for (size_t i = 0; i < TILE; i++) in[i] = halves[uint8_t(pixels[i])];
+            env->CallVoidMethod(segnet, run);
             if (env->ExceptionCheck()) throw JavaThrew();
-            std::vector<uint8_t> cls(CLASSES);
-            env->GetByteArrayRegion(res, 0, jsize(CLASSES), reinterpret_cast<jbyte*>(cls.data()));
-            if (env->ExceptionCheck()) throw JavaThrew();
-            env->DeleteLocalRef(in);
-            env->DeleteLocalRef(res);
-            out.push_back(std::move(cls));
+            std::vector<uint8_t> classes(PIXELS, 0);
+            std::vector<int16_t> best(PIXELS);
+            for (size_t p = 0; p < PIXELS; p++) best[p] = order(out[p]);
+            for (size_t c = 1; c < CLASSES; c++)
+                for (size_t p = 0; p < PIXELS; p++) {
+                    int16_t s = order(out[c * PIXELS + p]);
+                    classes[p] = s > best[p] ? uint8_t(c) : classes[p];
+                    best[p] = std::max(s, best[p]);
+                }
+            all.push_back(std::move(classes));
         }
-        return out;
+        return all;
     };
 }
 
@@ -51,12 +74,13 @@ jdoubleArray doubles(JNIEnv* env, const std::vector<double>& v) {
 
 /// NativePageReader.read: calls out.staff(...) for each staff, top to bottom; returns the log.
 extern "C" JNIEXPORT jstring JNICALL Java_ca_fatline_humalong_homr_NativePageReader_read(
-    JNIEnv* env, jobject, jbyteArray bgr, jint width, jint height, jobject segnet, jobject out) {
+    JNIEnv* env, jobject, jbyteArray bgr, jint width, jint height, jobject segnet, jobject tile,
+    jobject scores, jobject out) {
     try {
         cv::Mat image(height, width, CV_8UC3);
         if (env->GetArrayLength(bgr) != jsize(image.total() * 3)) throw std::runtime_error("pixels don't match the size");
         env->GetByteArrayRegion(bgr, 0, jsize(image.total() * 3), reinterpret_cast<jbyte*>(image.data));
-        homr::SegnetRunner runner = kotlin_runner(env, segnet);
+        homr::SegnetRunner runner = kotlin_runner(env, segnet, tile, scores);
         homr::PageResult res;
         try {
             res = homr::read_page(image, runner);
