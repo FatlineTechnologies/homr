@@ -22,22 +22,24 @@ internal class NativePageReader {
 internal class StaffSink {
     val staffs = mutableListOf<StaffImage>()
 
-    /** Called from C++. `grid`: x, y a point; `heads`: x, y, unit, lower, position a notehead; `crops`: 32 × 32 each. */
+    /** Called from C++. `grid`: x, y a point; `heads`: x, y, unit, lower, position, stem, flags, dotted a notehead; `crops`: 32 × 32 each. */
     @Suppress("unused", "LongParameterList")
     fun staff(pixels: ByteArray, system: Int, index: Int, staffInSystem: Int, isGrandStaff: Boolean,
               grid: DoubleArray, heads: DoubleArray, crops: ByteArray) {
         val points = List(grid.size / 2) { Point(grid[2 * it], grid[2 * it + 1]) }
         staffs += StaffImage(pixels, system, index, staffInSystem, isGrandStaff, points.chunked(GRID_COLUMNS),
-            List(heads.size / 5) {
-                val h = 5 * it
+            List(heads.size / HEAD) {
+                val h = HEAD * it
                 StaffImage.Notehead(Point(heads[h], heads[h + 1]), heads[h + 2], heads[h + 3] != 0.0, heads[h + 4].toInt(),
-                    crops.copyOfRange(it * CROP, (it + 1) * CROP))
+                    crops.copyOfRange(it * CROP, (it + 1) * CROP),
+                    heads[h + 5].toInt(), heads[h + 6].toInt(), heads[h + 7] != 0.0)
             })
     }
 
     private companion object {
         const val GRID_COLUMNS = 21  // a point every 64 pixels of 1280 (reader.cpp)
         const val CROP = 32 * 32
+        const val HEAD = 8
     }
 }
 

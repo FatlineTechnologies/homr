@@ -62,12 +62,13 @@ extern "C" JNIEXPORT jstring JNICALL Java_ca_fatline_humalong_homr_NativePageRea
         if (!add) throw JavaThrew();
         for (auto& s : res.staffs) {
             cv::Mat img = s.image.isContinuous() ? s.image : s.image.clone();
-            std::vector<double> grid, heads;  // x, y a point; x, y, unit, lower, position a head
+            std::vector<double> grid, heads;  // x, y a point; x, y, unit, lower, position, stem, flags, dotted a head
             std::vector<uint8_t> crops;       // 32 × 32 a head
             for (auto& row : s.grid)
                 for (auto& p : row) grid.insert(grid.end(), {p.x, p.y});
             for (auto& h : s.noteheads) {
-                heads.insert(heads.end(), {h.page.x, h.page.y, h.unit, h.lower ? 1.0 : 0.0, double(h.position)});
+                heads.insert(heads.end(), {h.page.x, h.page.y, h.unit, h.lower ? 1.0 : 0.0, double(h.position),
+                                             double(h.stem), double(h.flags), h.dotted ? 1.0 : 0.0});
                 crops.insert(crops.end(), h.crop.begin(), h.crop.end());
             }
             jbyteArray pixels = bytes(env, img.data, img.total()), c = bytes(env, crops.data(), crops.size());
