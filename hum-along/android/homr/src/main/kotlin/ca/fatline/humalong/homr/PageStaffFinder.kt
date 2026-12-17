@@ -1,6 +1,7 @@
 package ca.fatline.humalong.homr
 
 import ca.fatline.humalong.core.FoundStaffs
+import ca.fatline.humalong.core.MusicReader
 import ca.fatline.humalong.core.PageImage
 import ca.fatline.humalong.core.StaffFinder
 import ca.fatline.humalong.homrport.Point
@@ -14,7 +15,7 @@ class BgrImage(val bytes: ByteArray, val width: Int, val height: Int)
  * `humhomr` must be loaded first (`System.loadLibrary`).
  */
 internal class NativePageReader {
-    /** Gives each staff to `out`, top to bottom, and returns the log. Throws what `segnet` throws. */
+    /** Gives each staff to `out`, top to bottom, and returns the log. Throws what `segnet` throws, and NoSuchElementException when there are no staffs. */
     external fun read(bgr: ByteArray, width: Int, height: Int, segnet: Segnet, out: StaffSink): String
 }
 
@@ -49,7 +50,11 @@ class PageStaffFinder(private val segnet: Segnet, private val pixels: (PageImage
     override fun staffs(image: PageImage): FoundStaffs {
         val bgr = pixels(image)
         val sink = StaffSink()
-        val log = NativePageReader().read(bgr.bytes, bgr.width, bgr.height, segnet, sink)
+        val log = try {
+            NativePageReader().read(bgr.bytes, bgr.width, bgr.height, segnet, sink)
+        } catch (_: NoSuchElementException) { // an answer about this picture, so another look may still be taken
+            throw MusicReader.ReadFailure(MusicReader.Failure.NO_STAFFS)
+        }
         return FoundStaffs(sink.staffs, log)
     }
 }

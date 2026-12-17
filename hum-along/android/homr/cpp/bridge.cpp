@@ -56,7 +56,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_ca_fatline_humalong_homr_NativePageRea
         cv::Mat image(height, width, CV_8UC3);
         if (env->GetArrayLength(bgr) != jsize(image.total() * 3)) throw std::runtime_error("pixels don't match the size");
         env->GetByteArrayRegion(bgr, 0, jsize(image.total() * 3), reinterpret_cast<jbyte*>(image.data));
-        homr::PageResult res = homr::read_page(image, kotlin_runner(env, segnet));
+        homr::SegnetRunner runner = kotlin_runner(env, segnet);
+        homr::PageResult res;
+        try {
+            res = homr::read_page(image, runner);
+        } catch (const std::runtime_error& e) {  // its own word for a picture it finds no staffs on; OpenCV's and memory's are others
+            env->ThrowNew(env->FindClass("java/util/NoSuchElementException"), e.what());
+            return nullptr;
+        }
 
         jmethodID add = env->GetMethodID(env->GetObjectClass(out), "staff", "([BIIIZ[D[D[B)V");
         if (!add) throw JavaThrew();
