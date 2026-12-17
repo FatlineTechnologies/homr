@@ -34,8 +34,9 @@ model segnet segnet_308-3296ccd40960f90ca6ab9c035cca945675d30a0f_fp16 \
   8d05a37fe76829673bc9def0a7caf168e5860aa4d1a8f7ac1b6123aa69fe3d82
 model encoder encoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31_fp16 \
   d196370cc85b03b8ee72a009b7adf506e7644a2418bda59c1e9dabd863254ee0
-model decoder decoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31_fp16 \
-  6c754a234ba56b0e0bb059950e6bf2ae04bd80bc1d5f058a416f20449b0910a5
+# homr's own quantised decoder, which homr runs on CPUs: half the size of the 16-bit one and about three times as fast.
+model decoder decoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31 \
+  3875da31b68c8f4a8a0c875760a6476bf96a7b5bc25d3c020a05610c709dcf64
 
 # homr's vocabularies (index -> token for each decoder output), as scripts/fetch-models.sh writes them.
 if [ ! -f "$MODELS/homr-vocab.json" ]; then

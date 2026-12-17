@@ -16,9 +16,10 @@ import java.nio.LongBuffer
 
 private val env: OrtEnvironment get() = OrtEnvironment.getEnvironment()
 
-/** [model]: an .onnx file's bytes, best mapped from the file. */
-private fun session(model: ByteBuffer, threads: Int): OrtSession = OrtSession.SessionOptions().use {
+/** [model]: an .onnx file's bytes, best mapped from the file. [keep]: keeps its memory between runs, which is faster. */
+private fun session(model: ByteBuffer, threads: Int, keep: Boolean = true): OrtSession = OrtSession.SessionOptions().use {
     it.setIntraOpNumThreads(threads)
+    it.setCPUArenaAllocator(keep)
     env.createSession(model, it)
 }
 
@@ -78,8 +79,8 @@ class Segnet(model: ByteBuffer, threads: Int) : AutoCloseable {
  * The decoder is homr's 16-bit one or its quantised one, which it runs on CPUs.
  */
 class HomrStaffModel(encoderModel: ByteBuffer, decoderModel: ByteBuffer, threads: Int) : StaffModel, AutoCloseable {
-    private val encoder = session(encoderModel, threads)
-    private val decoder = session(decoderModel, threads)
+    private val encoder = session(encoderModel, threads, keep = false) // one run a staff, and some 350 MB
+    private val decoder = session(decoderModel, threads.coerceAtMost(2)) // its steps are small: four threads are slower
     private val halves = (decoder.inputInfo.getValue("context").info as TensorInfo).type == OnnxJavaType.FLOAT16
     private var context: OnnxTensor? = null
     private var firstPosition: OnnxTensor? = null
