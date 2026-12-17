@@ -26,6 +26,7 @@ internal class StaffSink {
     @Suppress("unused", "LongParameterList")
     fun staff(pixels: ByteArray, system: Int, index: Int, staffInSystem: Int, isGrandStaff: Boolean,
               grid: DoubleArray, heads: DoubleArray, crops: ByteArray) {
+        check(heads.size == HEAD * (crops.size / CROP)) { "libhumhomr is from another version: run build-native.sh" }
         val points = List(grid.size / 2) { Point(grid[2 * it], grid[2 * it + 1]) }
         staffs += StaffImage(pixels, system, index, staffInSystem, isGrandStaff, points.chunked(GRID_COLUMNS),
             List(heads.size / HEAD) {

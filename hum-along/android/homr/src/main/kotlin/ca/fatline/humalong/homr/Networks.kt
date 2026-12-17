@@ -84,7 +84,12 @@ class Segnet(model: ByteBuffer, threads: Int) : AutoCloseable {
  */
 class HomrStaffModel(encoderModel: ByteBuffer, decoderModel: ByteBuffer, threads: Int) : StaffModel, AutoCloseable {
     private val encoder = session(encoderModel, threads, keep = false) // one run a staff, and some 350 MB
-    private val decoder = session(decoderModel, threads.coerceAtMost(2)) // its steps are small: four threads are slower
+    private val decoder = try {
+        session(decoderModel, threads.coerceAtMost(2)) // its steps are small: four threads are slower
+    } catch (e: Throwable) { // too little memory, most likely: the encoder's is given back
+        encoder.close()
+        throw e
+    }
     private val halves = (decoder.inputInfo.getValue("context").info as TensorInfo).type == OnnxJavaType.FLOAT16
     private var context: OnnxTensor? = null
     private var firstPosition: OnnxTensor? = null
@@ -106,14 +111,14 @@ class HomrStaffModel(encoderModel: ByteBuffer, decoderModel: ByteBuffer, threads
         val before = last
         val own = mutableMapOf<String, OnnxTensor>()
         fun token(name: String, value: Int) { own[name] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(value.toLong())), longArrayOf(1, 1)) }
-        token("rhythms", tokens.rhythm)
-        token("pitchs", tokens.pitch)
-        token("lifts", tokens.lift)
-        token("articulations", tokens.articulation)
-        token("slurs", tokens.slur)
-        own["cache_len"] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1))
-        if (before == null) for (i in 0 until CACHES) own["cache_in$i"] = floats(FloatArray(0), 1, 8, 0, 64)
         try {
+            token("rhythms", tokens.rhythm)
+            token("pitchs", tokens.pitch)
+            token("lifts", tokens.lift)
+            token("articulations", tokens.articulation)
+            token("slurs", tokens.slur)
+            own["cache_len"] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1))
+            if (before == null) for (i in 0 until CACHES) own["cache_in$i"] = floats(FloatArray(0), 1, 8, 0, 64)
             val inputs = own.toMutableMap()
             inputs["context"] = if (before == null) context!! else firstPosition!!
             if (before != null) for (i in 0 until CACHES) inputs["cache_in$i"] = before.tensor(HEADS + i)
