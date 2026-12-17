@@ -1,0 +1,137 @@
+package ca.fatline.humalong.homr
+
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import ai.onnxruntime.platform.Fp16Conversions
+import ca.fatline.humalong.core.DecoderOutput
+import ca.fatline.humalong.core.DecoderTokens
+import ca.fatline.humalong.core.StaffModel
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.nio.ShortBuffer
+
+private val env: OrtEnvironment get() = OrtEnvironment.getEnvironment()
+
+private fun session(path: String, threads: Int): OrtSession = OrtSession.SessionOptions().use {
+    it.setIntraOpNumThreads(threads)
+    env.createSession(path, it)
+}
+
+/** homr's networks take and give 16-bit floats. */
+private fun half(values: FloatArray, vararg shape: Long): OnnxTensor =
+    half(Fp16Conversions.convertFloatBufferToFp16Buffer(FloatBuffer.wrap(values)), *shape)
+
+private fun half(values: ShortBuffer, vararg shape: Long): OnnxTensor {
+    val direct = ByteBuffer.allocateDirect(2 * values.remaining()).order(ByteOrder.nativeOrder()).asShortBuffer()
+    direct.put(values).rewind()
+    return OnnxTensor.createTensor(env, direct, shape, OnnxJavaType.FLOAT16)
+}
+
+private fun OrtSession.Result.tensor(i: Int) = get(i) as OnnxTensor
+
+private fun OnnxTensor.floats(): FloatArray = floatBuffer.let { b -> FloatArray(b.remaining()).also(b::get) }
+
+/** Interrupting the reading thread cancels the read at the next tile or symbol. */
+private fun checkCancelled() {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException("reading cancelled")
+}
+
+/** homr's segmentation network: what each pixel of a 320 × 320 tile is (staff line, notehead, stem…). */
+class Segnet(modelPath: String, threads: Int) : AutoCloseable {
+    private val net = session(modelPath, threads)
+
+    /** Called from C++ (`bridge.cpp`): 3 × 320 × 320 in, the likeliest of the 6 classes a pixel out (the first wins a tie). */
+    @Suppress("unused")
+    fun classes(tile: FloatArray): ByteArray {
+        checkCancelled()
+        val n = SIDE * SIDE
+        half(tile, 1, 3, SIDE.toLong(), SIDE.toLong()).use { input ->
+            net.run(mapOf("input" to input)).use { result ->
+                val scores = result.tensor(0).floats()
+                return ByteArray(n) { p ->
+                    var best = 0
+                    for (c in 1 until CLASSES) if (scores[c * n + p] > scores[best * n + p]) best = c
+                    best.toByte()
+                }
+            }
+        }
+    }
+
+    override fun close() = net.close()
+
+    private companion object {
+        const val SIDE = 320
+        const val CLASSES = 6
+    }
+}
+
+/** homr's transformer as homr itself runs it: each step takes the caches the step before gave. One staff at a time. */
+class HomrStaffModel(encoderPath: String, decoderPath: String, threads: Int) : StaffModel, AutoCloseable {
+    private val encoder = session(encoderPath, threads)
+    private val decoder = session(decoderPath, threads)
+    private var encoded: OrtSession.Result? = null
+    private var firstPosition: OnnxTensor? = null
+    private var last: OrtSession.Result? = null
+
+    override fun encode(input: FloatArray) {
+        checkCancelled()
+        reset()
+        half(input, 1, 1, 256, 1280).use { encoded = encoder.run(mapOf("input" to it)) }
+        // After the first step the decoder has the staff in its caches; homr passes one position to keep the shape.
+        firstPosition = half(encoded!!.tensor(0).shortBuffer.apply { limit(WIDTH) }, 1, 1, WIDTH.toLong())
+    }
+
+    override fun step(pos: Int, tokens: DecoderTokens): DecoderOutput {
+        checkCancelled()
+        val before = last
+        val own = mutableMapOf<String, OnnxTensor>()
+        fun token(name: String, value: Int) { own[name] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(value.toLong())), longArrayOf(1, 1)) }
+        token("rhythms", tokens.rhythm)
+        token("pitchs", tokens.pitch)
+        token("lifts", tokens.lift)
+        token("articulations", tokens.articulation)
+        token("slurs", tokens.slur)
+        own["cache_len"] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1))
+        if (before == null) for (i in 0 until CACHES) own["cache_in$i"] = half(ShortBuffer.allocate(0), 1, 8, 0, 64)
+        try {
+            val inputs = own.toMutableMap()
+            inputs["context"] = if (before == null) encoded!!.tensor(0) else firstPosition!!
+            if (before != null) for (i in 0 until CACHES) inputs["cache_in$i"] = before.tensor(HEADS + i)
+            val out = decoder.run(inputs)
+            last = out
+            before?.close()
+            return DecoderOutput(
+                rhythms = out.tensor(0).floats(), pitchs = out.tensor(1).floats(), lifts = out.tensor(2).floats(),
+                positions = out.tensor(3).floats(), articulations = out.tensor(4).floats(), slurs = out.tensor(5).floats(),
+                attention = out.tensor(6).floats(),
+            )
+        } finally {
+            own.values.forEach { it.close() }
+        }
+    }
+
+    private fun reset() {
+        last?.close()
+        firstPosition?.close()
+        encoded?.close()
+        last = null
+        firstPosition = null
+        encoded = null
+    }
+
+    override fun close() {
+        reset()
+        decoder.close()
+        encoder.close()
+    }
+
+    private companion object {
+        const val WIDTH = 512
+        const val CACHES = 32
+        const val HEADS = 7  // outputs before the caches
+    }
+}

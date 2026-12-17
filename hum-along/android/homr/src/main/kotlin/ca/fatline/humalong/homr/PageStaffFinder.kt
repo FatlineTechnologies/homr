@@ -1,0 +1,52 @@
+package ca.fatline.humalong.homr
+
+import ca.fatline.humalong.core.FoundStaffs
+import ca.fatline.humalong.core.PageImage
+import ca.fatline.humalong.core.Point
+import ca.fatline.humalong.core.StaffFinder
+import ca.fatline.humalong.core.StaffImage
+
+/** A photo's pixels as the page reader takes them: 8-bit blue, green, red, row by row. */
+class BgrImage(val bytes: ByteArray, val width: Int, val height: Int)
+
+/**
+ * The page reader (`Reader/homr`, the C++ the iPhone uses) through `cpp/bridge.cpp`. The library
+ * `humhomr` must be loaded first (`System.loadLibrary`).
+ */
+internal class NativePageReader {
+    /** Gives each staff to `out`, top to bottom, and returns the log. Throws what `segnet` throws. */
+    external fun read(bgr: ByteArray, width: Int, height: Int, segnet: Segnet, out: StaffSink): String
+}
+
+/** Collects the staffs `bridge.cpp` hands over. */
+internal class StaffSink {
+    val staffs = mutableListOf<StaffImage>()
+
+    /** Called from C++. `grid`: x, y a point; `heads`: x, y, unit, lower, position a notehead; `crops`: 32 × 32 each. */
+    @Suppress("unused", "LongParameterList")
+    fun staff(pixels: ByteArray, system: Int, index: Int, staffInSystem: Int, isGrandStaff: Boolean,
+              grid: DoubleArray, heads: DoubleArray, crops: ByteArray) {
+        val points = List(grid.size / 2) { Point(grid[2 * it], grid[2 * it + 1]) }
+        staffs += StaffImage(pixels, system, index, staffInSystem, isGrandStaff, points.chunked(GRID_COLUMNS),
+            List(heads.size / 5) {
+                val h = 5 * it
+                StaffImage.Notehead(Point(heads[h], heads[h + 1]), heads[h + 2], heads[h + 3] != 0.0, heads[h + 4].toInt(),
+                    crops.copyOfRange(it * CROP, (it + 1) * CROP))
+            })
+    }
+
+    private companion object {
+        const val GRID_COLUMNS = 21  // a point every 64 pixels of 1280 (reader.cpp)
+        const val CROP = 32 * 32
+    }
+}
+
+/** `StaffFinder` on the native page reader. `pixels` is the platform's way to a photo's pixels. */
+class PageStaffFinder(private val segnet: Segnet, private val pixels: (PageImage) -> BgrImage) : StaffFinder {
+    override fun staffs(image: PageImage): FoundStaffs {
+        val bgr = pixels(image)
+        val sink = StaffSink()
+        val log = NativePageReader().read(bgr.bytes, bgr.width, bgr.height, segnet, sink)
+        return FoundStaffs(sink.staffs, log)
+    }
+}

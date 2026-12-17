@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Builds the page reader's native library (cpp/) with OpenCV's core and imgproc linked in, and nothing else of OpenCV.
+#
+#   android/homr/build-native.sh linux     for the desktop check, with the system's g++
+#   android/homr/build-native.sh android   for the phone (arm64), with the NDK
+#
+# Run fetch.sh first. OpenCV is built once into tools/opencv/<target> (gitignored); the library goes to
+# build/homr/<target>/libhumhomr.so.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+TARGET=${1:?linux or android}
+SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
+CMAKE=$SDK/cmake/3.22.1/bin
+NDK=$SDK/ndk/27.0.12077973
+CV=$PWD/tools/opencv/$TARGET
+OUT=$PWD/build/homr/$TARGET
+case $TARGET in
+  linux) ARGS=() ;;
+  android) ARGS=(-DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a
+                 -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static) ;;
+  *) echo "linux or android"; exit 1 ;;
+esac
+ARGS+=(-G Ninja -DCMAKE_MAKE_PROGRAM="$CMAKE/ninja" -DCMAKE_BUILD_TYPE=Release)
+
+if [ ! -f "$CV/.done" ]; then
+  "$CMAKE/cmake" -S tools/opencv/src-5.1.0 -B "$CV/build" "${ARGS[@]}" -DCMAKE_INSTALL_PREFIX="$CV" \
+    -DBUILD_LIST=core,imgproc -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_ZLIB=ON \
+    -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF \
+    -DBUILD_ANDROID_PROJECTS=OFF -DBUILD_ANDROID_EXAMPLES=OFF -DWITH_OPENCL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF \
+    -DWITH_WEBP=OFF -DWITH_JPEG=OFF -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_OPENEXR=OFF \
+    -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_PROTOBUF=OFF -DWITH_ADE=OFF -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections"
+  "$CMAKE/cmake" --build "$CV/build" -j 4 --target install
+  touch "$CV/.done"
+fi
+"$CMAKE/cmake" -S android/homr/cpp -B "$OUT/build" "${ARGS[@]}" -DOpenCV_DIR="$(dirname "$(find "$CV" -name OpenCVConfig.cmake -not -path '*/build/*' | head -1)")" \
+  -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
+"$CMAKE/cmake" --build "$OUT/build" -j 4
+cp "$OUT/build/libhumhomr.so" "$OUT/"
+[ "$TARGET" = linux ] || "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip "$OUT/libhumhomr.so"
+ls -l "$OUT/libhumhomr.so"
