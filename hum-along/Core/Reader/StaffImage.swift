@@ -33,6 +33,25 @@ struct StaffImage {
         var position: Int
         /// 32 × 32 grayscale picture of it, row-major.
         var crop: [UInt8]
+        /// Its length from the ink (the page reader's find_noteheads), for the rhythm check
+        /// (`StaffReader.fitBarsByInk`): a stem up (1), down (-1) or none (0); the flags or
+        /// beams on that stem; a dot after it.
+        var stem = 0
+        var flags = 0
+        var dotted = false
+
+        /// Its length from the ink, in whole notes: hollow without a stem a whole note, with one
+        /// a half; filled with a stem a quarter, halved for each flag or beam; half again with a
+        /// dot. Nil for a filled head without a stem (a head that isn't one, or a stem missed).
+        var inkLength: Rational? {
+            var d: Rational
+            if looksHollow { d = stem == 0 ? Rational(1) : Rational(1, 2) }
+            else {
+                guard stem != 0, (0...2).contains(flags) else { return nil }
+                d = Rational(1, 4 << flags)
+            }
+            return dotted ? d * Rational(3, 2) : d
+        }
 
         /// Light inside (a half or whole note): the mean of four patches around the middle,
         /// above and below where a staff line through it would run, on the picture's own scale.

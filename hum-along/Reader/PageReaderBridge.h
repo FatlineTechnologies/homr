@@ -18,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger position;
 /// 32 × 32 grayscale picture of it, row-major.
 @property(nonatomic, readonly) NSData* crop;
+/// From the ink, for the rhythm check: 1 a stem up, -1 down, 0 none; flags or beams on it; a dot.
+@property(nonatomic, readonly) NSInteger stem;
+@property(nonatomic, readonly) NSInteger flags;
+@property(nonatomic, readonly) BOOL dotted;
 @end
 
 @interface SLReadStaff : NSObject
