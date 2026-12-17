@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # What the Android (and Linux) note reader needs and git doesn't hold: homr's three networks as
-# ONNX and the OpenCV source. Both checked by SHA-256, and nothing downloaded is run here. The same versions as the iPhone's
+# ONNX, the decoder rearranged to run faster (faster.py: needs uv, which gets the onnx and numpy packages), and the OpenCV
+# source. The downloads are checked by SHA-256, and nothing else downloaded is run here. The same versions as the iPhone's
 # (homr 0.7.1's networks, OpenCV 5.1.0; scripts/fetch-models.sh, scripts/fetch-opencv.sh).
 # homr's code is AGPL-3.0, its weights CC BY-SA 4.0: see android/HOMR.md.
 #
-#   android/homr/fetch.sh    into tools/omr/onnx and tools/opencv/src-5.1.0 (both gitignored)
+#   android/homr/fetch.sh    into tools/omr/onnx (all of it goes into the app), tools/omr/homr and tools/opencv/src-5.1.0 (gitignored)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 MODELS=tools/omr/onnx
+HOMRS=tools/omr/homr # the decoder as homr has it
 OPENCV=tools/opencv/src-5.1.0
 HOMR=https://github.com/liebharc/homr/releases/download/onnx_checkpoints
 TMP=$(mktemp -d)
@@ -21,22 +23,26 @@ get() {
   echo "$dir/file"
 }
 
-# model NAME ZIP SHA256: the one .onnx file in homr's zip, as $MODELS/NAME.onnx.
+# model NAME ZIP SHA256 [DIR]: the one .onnx file in homr's zip, as DIR/NAME.onnx.
 model() {
-  [ -f "$MODELS/$1.onnx" ] && return
+  local dir=${4:-$MODELS}
+  [ -f "$dir/$1.onnx" ] && return
   local zip; zip=$(get "$HOMR/$2.zip" "$3")
   unzip -p "$zip" "$2.onnx" > "$TMP/$1.onnx"
-  mv "$TMP/$1.onnx" "$MODELS/$1.onnx"
+  mv "$TMP/$1.onnx" "$dir/$1.onnx"
 }
 
-mkdir -p "$MODELS"
+mkdir -p "$MODELS" "$HOMRS"
+[ ! -f "$MODELS/decoder.onnx" ] || mv "$MODELS/decoder.onnx" "$HOMRS/" # where it was before faster.py
 model segnet segnet_308-3296ccd40960f90ca6ab9c035cca945675d30a0f_fp16 \
   8d05a37fe76829673bc9def0a7caf168e5860aa4d1a8f7ac1b6123aa69fe3d82
 model encoder encoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31_fp16 \
   d196370cc85b03b8ee72a009b7adf506e7644a2418bda59c1e9dabd863254ee0
 # homr's own quantised decoder, which homr runs on CPUs: half the size of the 16-bit one and about three times as fast.
 model decoder decoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31 \
-  3875da31b68c8f4a8a0c875760a6476bf96a7b5bc25d3c020a05610c709dcf64
+  3875da31b68c8f4a8a0c875760a6476bf96a7b5bc25d3c020a05610c709dcf64 "$HOMRS"
+uv run --no-project --with onnx==1.23.2 --with numpy==2.5.5 python android/homr/faster.py "$HOMRS/decoder.onnx" "$TMP"
+mv "$TMP"/decoder-{staff,step}.onnx "$MODELS/"
 
 # homr's vocabularies (index -> token for each decoder output): the file scripts/fetch-models.sh writes from homr 0.7.1,
 # kept here, so that nothing downloaded has to be run to get it.
