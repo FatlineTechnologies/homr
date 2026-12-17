@@ -30,15 +30,21 @@ WORK=$PWD/build/homr/work-$TARGET
 mkdir -p "$OUT"
 ARGS+=(-G Ninja -DCMAKE_MAKE_PROGRAM="$CMAKE/ninja" -DCMAKE_BUILD_TYPE=Release)
 
-if [ ! -f "$CV/.done" ]; then
-  "$CMAKE/cmake" -S tools/opencv/src-5.1.0 -B "$CV/build" "${ARGS[@]}" -DCMAKE_INSTALL_PREFIX="$CV" \
-    -DBUILD_LIST=core,imgproc -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_ZLIB=ON \
-    -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF \
-    -DBUILD_ANDROID_PROJECTS=OFF -DBUILD_ANDROID_EXAMPLES=OFF -DWITH_OPENCL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF \
-    -DWITH_WEBP=OFF -DWITH_JPEG=OFF -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_OPENEXR=OFF \
-    -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_PROTOBUF=OFF -DWITH_ADE=OFF -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections"
+# KleidiCV is off: OpenCV's configure would download it, checked by MD5 only. With it off, configure downloads nothing.
+CV_ARGS=(-DBUILD_LIST=core,imgproc -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_ZLIB=ON
+  -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF
+  -DBUILD_ANDROID_PROJECTS=OFF -DBUILD_ANDROID_EXAMPLES=OFF -DWITH_OPENCL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_KLEIDICV=OFF
+  -DWITH_WEBP=OFF -DWITH_JPEG=OFF -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_OPENEXR=OFF
+  -DWITH_EIGEN=OFF -DWITH_LAPACK=OFF -DWITH_PROTOBUF=OFF -DWITH_ADE=OFF -DCMAKE_CXX_FLAGS="-ffunction-sections -fdata-sections")
+# .done holds the options it was built with: others, and it is built afresh.
+if [ "$(cat "$CV/.done" 2>/dev/null)" != "${CV_ARGS[*]}" ]; then
+  rm -rf "$CV"
+  "$CMAKE/cmake" -S tools/opencv/src-5.1.0 -B "$CV/build" "${ARGS[@]}" -DCMAKE_INSTALL_PREFIX="$CV" "${CV_ARGS[@]}"
+  if grep -q '^HAVE_KLEIDICV.*=\(1\|ON\)' "$CV/build/CMakeCache.txt" || [ -d "$CV/build/3rdparty/kleidicv" ]; then
+    echo "OpenCV was configured with KleidiCV" >&2; exit 1
+  fi
   "$CMAKE/cmake" --build "$CV/build" -j 4 --target install
-  touch "$CV/.done"
+  echo "${CV_ARGS[*]}" > "$CV/.done"
 fi
 "$CMAKE/cmake" -S android/homr/cpp -B "$WORK" "${ARGS[@]}" -DOpenCV_DIR="$(dirname "$(find "$CV" -name OpenCVConfig.cmake -not -path '*/build/*' | head -1)")" \
   -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH

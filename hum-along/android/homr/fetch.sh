@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What the Android (and Linux) note reader needs and git doesn't hold: homr's three networks as
-# ONNX, homr's vocabularies and the OpenCV source. Pinned by SHA-256. The same versions as the iPhone's
+# ONNX and the OpenCV source. Both checked by SHA-256, and nothing downloaded is run here. The same versions as the iPhone's
 # (homr 0.7.1's networks, OpenCV 5.1.0; scripts/fetch-models.sh, scripts/fetch-opencv.sh).
 # homr's code is AGPL-3.0, its weights CC BY-SA 4.0: see android/HOMR.md.
 #
@@ -38,22 +38,9 @@ model encoder encoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31
 model decoder decoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31 \
   3875da31b68c8f4a8a0c875760a6476bf96a7b5bc25d3c020a05610c709dcf64
 
-# homr's vocabularies (index -> token for each decoder output), as scripts/fetch-models.sh writes them.
-if [ ! -f "$MODELS/homr-vocab.json" ]; then
-  wheel=$(get https://files.pythonhosted.org/packages/66/43/bf958d1b16971cc7b67574cf797b3d2290712d873d632a78c7d6ae46e49a/homr-0.7.1-py3-none-any.whl \
-    163a36b3b87a17f47c6deb5edc394573cc42b09418d18c7e9195b1e6133afc25)
-  python3 -I - "$wheel" "$MODELS/homr-vocab.json" <<'PY'
-import json, sys
-sys.path.insert(0, sys.argv[1])  # a wheel is a zip Python can import from
-from homr.transformer.configs import Config
-c = Config()
-inv = lambda d: [k for k, _ in sorted(d.items(), key=lambda kv: kv[1])]
-v = {"rhythm": inv(c.rhythm_vocab), "pitch": inv(c.pitch_vocab), "lift": inv(c.lift_vocab),
-     "position": inv(c.position_vocab), "articulation": inv(c.articulation_vocab), "slur": inv(c.slur_vocab),
-     "bos": c.bos_token, "eos": c.eos_token, "nonote": c.nonote_token, "max_seq_len": c.max_seq_len}
-json.dump(v, open(sys.argv[2], "w"), indent=0)
-PY
-fi
+# homr's vocabularies (index -> token for each decoder output): the file scripts/fetch-models.sh writes from homr 0.7.1,
+# kept here, so that nothing downloaded has to be run to get it.
+cp android/homr/homr-vocab.json "$MODELS/homr-vocab.json"
 
 if [ ! -d "$OPENCV" ]; then
   tgz=$(get https://github.com/opencv/opencv/archive/refs/tags/5.1.0.tar.gz 638c1dae7e37e45afea21aa217dc667ad7cf57acc66cdf652c074f1e0e5ad6d2)
