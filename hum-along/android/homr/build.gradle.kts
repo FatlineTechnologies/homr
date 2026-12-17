@@ -1,3 +1,4 @@
+// The decoder loop (Networks.kt) and homr-vocab.json are homr's: AGPL-3.0, see ../homr-port/LICENSE.
 // Runs homr's networks and the shared page reader (Reader/homr) for :core's MusicReader. Plain JVM, so the desktop
 // check (:homr-check) and the phone run the same code; each brings its own ONNX Runtime and libhumhomr.so.
 plugins {

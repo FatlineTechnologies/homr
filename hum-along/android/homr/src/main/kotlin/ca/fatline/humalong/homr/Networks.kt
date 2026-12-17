@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The decoder loop is ported from homr 0.7.1 (https://github.com/liebharc/homr) and changed by Fatline, 2026.
+// Under the AGPL-3.0 with homr's app permission: see android/homr-port/LICENSE.
 package ca.fatline.humalong.homr
 
 import ai.onnxruntime.OnnxJavaType
@@ -6,9 +9,9 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.platform.Fp16Conversions
-import ca.fatline.humalong.core.DecoderOutput
-import ca.fatline.humalong.core.DecoderTokens
-import ca.fatline.humalong.core.StaffModel
+import ca.fatline.humalong.homrport.DecoderOutput
+import ca.fatline.humalong.homrport.DecoderTokens
+import ca.fatline.humalong.homrport.StaffModel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer

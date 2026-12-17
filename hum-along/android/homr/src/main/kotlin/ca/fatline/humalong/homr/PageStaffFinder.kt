@@ -2,9 +2,9 @@ package ca.fatline.humalong.homr
 
 import ca.fatline.humalong.core.FoundStaffs
 import ca.fatline.humalong.core.PageImage
-import ca.fatline.humalong.core.Point
 import ca.fatline.humalong.core.StaffFinder
-import ca.fatline.humalong.core.StaffImage
+import ca.fatline.humalong.homrport.Point
+import ca.fatline.humalong.homrport.StaffImage
 
 /** A photo's pixels as the page reader takes them: 8-bit blue, green, red, row by row. */
 class BgrImage(val bytes: ByteArray, val width: Int, val height: Int)
