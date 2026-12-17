@@ -3,23 +3,31 @@
 #
 #   android/homr/build-native.sh linux     for the desktop check, with the system's g++
 #   android/homr/build-native.sh android   for the phone (arm64), with the NDK
+#   android/homr/build-native.sh x86_64    for the emulator on a PC, with the NDK
 #
 # Run fetch.sh first. OpenCV is built once into tools/opencv/<target> (gitignored); the library goes to
-# build/homr/<target>/libhumhomr.so.
+# build/homr/linux/libhumhomr.so or build/homr/android/<abi>/libhumhomr.so.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-TARGET=${1:?linux or android}
+TARGET=${1:?linux, android or x86_64}
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 CMAKE=$SDK/cmake/3.22.1/bin
 NDK=$SDK/ndk/27.0.12077973
 CV=$PWD/tools/opencv/$TARGET
-OUT=$PWD/build/homr/$TARGET
 case $TARGET in
-  linux) ARGS=() ;;
-  android) ARGS=(-DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a
-                 -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static) ;;
-  *) echo "linux or android"; exit 1 ;;
+  linux) OUT=$PWD/build/homr/linux ;;
+  android) ABI=arm64-v8a ;;
+  x86_64) ABI=x86_64 ;;
+  *) echo "linux, android or x86_64"; exit 1 ;;
 esac
+ARGS=()
+if [ -n "${ABI:-}" ]; then
+  OUT=$PWD/build/homr/android/$ABI
+  ARGS=(-DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI="$ABI"
+        -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static)
+fi
+WORK=$PWD/build/homr/work-$TARGET
+mkdir -p "$OUT"
 ARGS+=(-G Ninja -DCMAKE_MAKE_PROGRAM="$CMAKE/ninja" -DCMAKE_BUILD_TYPE=Release)
 
 if [ ! -f "$CV/.done" ]; then
@@ -32,9 +40,9 @@ if [ ! -f "$CV/.done" ]; then
   "$CMAKE/cmake" --build "$CV/build" -j 4 --target install
   touch "$CV/.done"
 fi
-"$CMAKE/cmake" -S android/homr/cpp -B "$OUT/build" "${ARGS[@]}" -DOpenCV_DIR="$(dirname "$(find "$CV" -name OpenCVConfig.cmake -not -path '*/build/*' | head -1)")" \
+"$CMAKE/cmake" -S android/homr/cpp -B "$WORK" "${ARGS[@]}" -DOpenCV_DIR="$(dirname "$(find "$CV" -name OpenCVConfig.cmake -not -path '*/build/*' | head -1)")" \
   -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
-"$CMAKE/cmake" --build "$OUT/build" -j 4
-cp "$OUT/build/libhumhomr.so" "$OUT/"
+"$CMAKE/cmake" --build "$WORK" -j 4
+cp "$WORK/libhumhomr.so" "$OUT/"
 [ "$TARGET" = linux ] || "$NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip "$OUT/libhumhomr.so"
 ls -l "$OUT/libhumhomr.so"

@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.platform.Fp16Conversions
 import ca.fatline.humalong.core.DecoderOutput
 import ca.fatline.humalong.core.DecoderTokens
@@ -12,23 +13,26 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
-import java.nio.ShortBuffer
 
 private val env: OrtEnvironment get() = OrtEnvironment.getEnvironment()
 
-private fun session(path: String, threads: Int): OrtSession = OrtSession.SessionOptions().use {
+/** [model]: an .onnx file's bytes, best mapped from the file. */
+private fun session(model: ByteBuffer, threads: Int): OrtSession = OrtSession.SessionOptions().use {
     it.setIntraOpNumThreads(threads)
-    env.createSession(path, it)
+    env.createSession(model, it)
 }
 
-/** homr's networks take and give 16-bit floats. */
-private fun half(values: FloatArray, vararg shape: Long): OnnxTensor =
-    half(Fp16Conversions.convertFloatBufferToFp16Buffer(FloatBuffer.wrap(values)), *shape)
-
-private fun half(values: ShortBuffer, vararg shape: Long): OnnxTensor {
-    val direct = ByteBuffer.allocateDirect(2 * values.remaining()).order(ByteOrder.nativeOrder()).asShortBuffer()
-    direct.put(values).rewind()
+/** homr's networks take and give 16-bit floats, except the quantised decoder (32-bit). */
+private fun half(values: FloatArray, vararg shape: Long): OnnxTensor {
+    val direct = ByteBuffer.allocateDirect(2 * values.size).order(ByteOrder.nativeOrder()).asShortBuffer()
+    direct.put(Fp16Conversions.convertFloatBufferToFp16Buffer(FloatBuffer.wrap(values))).rewind()
     return OnnxTensor.createTensor(env, direct, shape, OnnxJavaType.FLOAT16)
+}
+
+private fun single(values: FloatArray, vararg shape: Long): OnnxTensor {
+    val direct = ByteBuffer.allocateDirect(4 * values.size).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    direct.put(values).rewind()
+    return OnnxTensor.createTensor(env, direct, shape)
 }
 
 private fun OrtSession.Result.tensor(i: Int) = get(i) as OnnxTensor
@@ -41,8 +45,8 @@ private fun checkCancelled() {
 }
 
 /** homr's segmentation network: what each pixel of a 320 × 320 tile is (staff line, notehead, stem…). */
-class Segnet(modelPath: String, threads: Int) : AutoCloseable {
-    private val net = session(modelPath, threads)
+class Segnet(model: ByteBuffer, threads: Int) : AutoCloseable {
+    private val net = session(model, threads)
 
     /** Called from C++ (`bridge.cpp`): 3 × 320 × 320 in, the likeliest of the 6 classes a pixel out (the first wins a tie). */
     @Suppress("unused")
@@ -69,21 +73,28 @@ class Segnet(modelPath: String, threads: Int) : AutoCloseable {
     }
 }
 
-/** homr's transformer as homr itself runs it: each step takes the caches the step before gave. One staff at a time. */
-class HomrStaffModel(encoderPath: String, decoderPath: String, threads: Int) : StaffModel, AutoCloseable {
-    private val encoder = session(encoderPath, threads)
-    private val decoder = session(decoderPath, threads)
-    private var encoded: OrtSession.Result? = null
+/**
+ * homr's transformer as homr itself runs it: each step takes the caches the step before gave. One staff at a time.
+ * The decoder is homr's 16-bit one or its quantised one, which it runs on CPUs.
+ */
+class HomrStaffModel(encoderModel: ByteBuffer, decoderModel: ByteBuffer, threads: Int) : StaffModel, AutoCloseable {
+    private val encoder = session(encoderModel, threads)
+    private val decoder = session(decoderModel, threads)
+    private val halves = (decoder.inputInfo.getValue("context").info as TensorInfo).type == OnnxJavaType.FLOAT16
+    private var context: OnnxTensor? = null
     private var firstPosition: OnnxTensor? = null
     private var last: OrtSession.Result? = null
 
     override fun encode(input: FloatArray) {
         checkCancelled()
         reset()
-        half(input, 1, 1, 256, 1280).use { encoded = encoder.run(mapOf("input" to it)) }
+        val staff = half(input, 1, 1, 256, 1280).use { t -> encoder.run(mapOf("input" to t)).use { it.tensor(0).floats() } }
+        context = floats(staff, 1, staff.size / WIDTH.toLong(), WIDTH.toLong())
         // After the first step the decoder has the staff in its caches; homr passes one position to keep the shape.
-        firstPosition = half(encoded!!.tensor(0).shortBuffer.apply { limit(WIDTH) }, 1, 1, WIDTH.toLong())
+        firstPosition = floats(staff.copyOf(WIDTH), 1, 1, WIDTH.toLong())
     }
+
+    private fun floats(values: FloatArray, vararg shape: Long) = if (halves) half(values, *shape) else single(values, *shape)
 
     override fun step(pos: Int, tokens: DecoderTokens): DecoderOutput {
         checkCancelled()
@@ -96,10 +107,10 @@ class HomrStaffModel(encoderPath: String, decoderPath: String, threads: Int) : S
         token("articulations", tokens.articulation)
         token("slurs", tokens.slur)
         own["cache_len"] = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(pos.toLong())), longArrayOf(1))
-        if (before == null) for (i in 0 until CACHES) own["cache_in$i"] = half(ShortBuffer.allocate(0), 1, 8, 0, 64)
+        if (before == null) for (i in 0 until CACHES) own["cache_in$i"] = floats(FloatArray(0), 1, 8, 0, 64)
         try {
             val inputs = own.toMutableMap()
-            inputs["context"] = if (before == null) encoded!!.tensor(0) else firstPosition!!
+            inputs["context"] = if (before == null) context!! else firstPosition!!
             if (before != null) for (i in 0 until CACHES) inputs["cache_in$i"] = before.tensor(HEADS + i)
             val out = decoder.run(inputs)
             last = out
@@ -117,10 +128,10 @@ class HomrStaffModel(encoderPath: String, decoderPath: String, threads: Int) : S
     private fun reset() {
         last?.close()
         firstPosition?.close()
-        encoded?.close()
+        context?.close()
         last = null
         firstPosition = null
-        encoded = null
+        context = null
     }
 
     override fun close() {
