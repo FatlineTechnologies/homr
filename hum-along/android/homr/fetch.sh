@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # What the Android (and Linux) note reader needs and git doesn't hold: homr's three networks as
-# ONNX, the decoder rearranged to run faster (faster.py: needs uv, which gets the onnx and numpy packages), and the OpenCV
-# source. The downloads are checked by SHA-256, and nothing else downloaded is run here. The same versions as the iPhone's
-# (homr 0.7.1's networks, OpenCV 5.1.0; scripts/fetch-models.sh, scripts/fetch-opencv.sh).
+# ONNX, the decoder rearranged to run faster (faster.py: needs uv, which gets the packages in faster.txt), and the OpenCV
+# source. The downloads, those packages too, are checked by SHA-256, and nothing else downloaded is run here. The same
+# versions as the iPhone's (homr 0.7.1's networks, OpenCV 5.1.0; scripts/fetch-models.sh, scripts/fetch-opencv.sh).
 # homr's code is AGPL-3.0, its weights CC BY-SA 4.0: see android/HOMR.md.
 #
 #   android/homr/fetch.sh    into tools/omr/onnx (all of it goes into the app), tools/omr/homr and tools/opencv/src-5.1.0 (gitignored)
@@ -41,7 +41,13 @@ model encoder encoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31
 # homr's own quantised decoder, which homr runs on CPUs: half the size of the 16-bit one and about three times as fast.
 model decoder decoder_pytorch_model_509-2293bba14bfea47d9d28411339362af15fce4c31 \
   3875da31b68c8f4a8a0c875760a6476bf96a7b5bc25d3c020a05610c709dcf64 "$HOMRS"
-uv run --no-project --with onnx==1.23.2 --with numpy==2.5.5 python android/homr/faster.py "$HOMRS/decoder.onnx" "$TMP"
+uv venv -q --python 3.12 "$TMP/venv"
+uv pip install -q --python "$TMP/venv/bin/python" --require-hashes --only-binary :all: -r android/homr/faster.txt
+"$TMP/venv/bin/python" -I android/homr/faster.py "$HOMRS/decoder.onnx" "$TMP"
+sha256sum -c --quiet >&2 <<EOF || { echo "faster.py made other files than it did when they were checked" >&2; exit 1; }
+15533c8cc67f655554411ad40f9fc318dee98987f623d98f961b93a5a2188e6e  $TMP/decoder-staff.onnx
+48e2e77866b8ec3a794ded7a190dd21311cc83e2bfc621cc827253bfa6390ecf  $TMP/decoder-step.onnx
+EOF
 mv "$TMP"/decoder-{staff,step}.onnx "$MODELS/"
 
 # homr's vocabularies (index -> token for each decoder output): the file scripts/fetch-models.sh writes from homr 0.7.1,

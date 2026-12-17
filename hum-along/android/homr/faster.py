@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""homr's decoder, rearranged to run faster: the same numbers out, to the last bit, from homr's own weights.
+"""homr's decoder, rearranged to run faster, from homr's own weights: the scores of the symbols come out the same to the
+last bit, and where on the staff it looked the same to 0.0004 of a pixel.
 
-  uv run --no-project --with onnx==1.23.2 --with numpy==2.5.5 python android/homr/faster.py DECODER OUT_DIR
+  python -I android/homr/faster.py DECODER OUT_DIR      with the packages in faster.txt; fetch.sh does it
 
 homr's quantised decoder keeps what it looks up of the staff (its cross-attention keys and values, 42 MB) among its caches.
 It copies them whole at each symbol, to add the staff's first position once more: most of its time and memory. Here it is
-two networks: decoder-staff.onnx, run once a staff on what the encoder gave, makes them; decoder-step.onnx, run at each symbol, only reads them, and
-repeats the first position in the sums. Those are done in the order ONNX Runtime does them for homr: in another order the
+two networks: decoder-staff.onnx, run once a staff on what the encoder gave, makes them; decoder-step.onnx, run at each
+symbol, only reads them, and repeats the first position in the sums. Those are done in the order ONNX Runtime does them for homr: in another order the
 last bits change, the decoder's 8-bit rounding makes that 0.05 in its scores, and a few symbols in a hundred come out
 different on a hard page.
 """
