@@ -113,7 +113,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_ca_fatline_humalong_homr_NativePageRea
     } catch (const JavaThrew&) {
         return nullptr;  // the Java exception goes on to the caller
     } catch (const std::exception& e) {
-        env->ThrowNew(env->FindClass("java/lang/RuntimeException"), e.what());
+        auto cv = dynamic_cast<const cv::Exception*>(&e);
+        bool memory = dynamic_cast<const std::bad_alloc*>(&e) || (cv && cv->code == cv::Error::StsNoMem);
+        env->ThrowNew(env->FindClass(memory ? "java/lang/OutOfMemoryError" : "java/lang/RuntimeException"), e.what());
         return nullptr;
     }
 }

@@ -9,4 +9,5 @@ dependencies {
     api(project(":core"))
     // The Java API only: the app adds onnxruntime-android, the desktop check onnxruntime.
     compileOnly("com.microsoft.onnxruntime:onnxruntime:1.32.0")
+    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.32.0")
 }
