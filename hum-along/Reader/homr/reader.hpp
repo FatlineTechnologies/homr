@@ -22,6 +22,9 @@ struct StaffNotehead {
 
 struct ReadStaff {
     cv::Mat image;  // 256 × 1280 gray
+    /// The same with its noteheads drawn round: homr's note reader learned on round notes and
+    /// reads shape notes worse. For pages the shapes say are shape notes. Empty if none was drawn.
+    cv::Mat round_image;
     int system = 0, index = 0, staff_in_system = 0;
     bool is_grandstaff = false;
     /// Photo points for staff-image points on a grid: rows y = 0, 64, ..., 256; columns x = 0, 64, ..., 1280.

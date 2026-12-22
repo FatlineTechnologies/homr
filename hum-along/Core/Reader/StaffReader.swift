@@ -122,6 +122,39 @@ extension StaffReader {
     /// One staff from the page reader.
     func read(_ staff: StaffImage) throws -> [StaffSymbol] { try read(pixels: staff.pixels) }
 
+    /// Every staff's symbols, by `StaffImage.index`. On a shape-note page (the noteheads' shapes
+    /// agree on a keynote, as `shapeKey` asks) a staff may be read twice: as printed, and with its
+    /// noteheads drawn round (`StaffImage.roundPixels`). homr learned on round notes: of the same
+    /// 37 hymns printed both ways it read the first bars right on 62 of 74 pages in round notes
+    /// and 34 of 74 in shape notes. But a head drawn wrong is a note read wrong, and on the book
+    /// photos each way won on some pages (Dec 22 2026), so each staff keeps the reading that
+    /// agrees better with its noteheads as printed (`ShapeCheck.agreement`). A staff whose printed
+    /// reading already agrees isn't read again, and a first note is never given up for a worse or
+    /// a later one (92's first chord, read as the bass's). `read`: a staff's symbols, printed or round.
+    static func symbols(_ staves: [StaffImage], shapes: ShapeCheck?,
+                        read: (StaffImage, _ round: Bool) throws -> [StaffSymbol]) rethrows -> [Int: [StaffSymbol]] {
+        var out: [Int: [StaffSymbol]] = [:]
+        for s in staves { out[s.index] = try read(s, false) }
+        guard let shapes, let k = shapes.keynote(staves.map { ($0, bassStaff($0, out[$0.index]!)) }),
+              k.heads >= minKeynoteHeads, k.share >= minKeynoteShare else { return out }
+        for s in staves where s.roundPixels != nil && !bassStaff(s, out[s.index]!) {
+            guard let printed = shapes.agreement(out[s.index]!, on: s, keynote: k.letter), printed.share < agrees else { continue }
+            let round = try read(s, true)
+            if let a = shapes.agreement(round, on: s, keynote: k.letter), a.share > max(printed.share + roundMargin, roundLeast),
+               a.first >= printed.first, a.begins < printed.begins + 2 { out[s.index] = round }
+        }
+        return out
+    }
+    /// Read again under `agrees`; the round reading taken if it's `roundMargin` better and at least
+    /// `roundLeast`. Of 0.8 to 0.97, 0.02 to 0.12 and 0.6 to 0.8, these did best on the book photos
+    /// and the test sheets together (Dec 22 2026). `var` for hymn-check to try others.
+    static var agrees = 0.8, roundMargin = 0.02, roundLeast = 0.6
+
+    /// One staff, as `symbols` asks for it.
+    func read(_ staff: StaffImage, round: Bool) throws -> [StaffSymbol] {
+        try read(pixels: round ? staff.roundPixels ?? staff.pixels : staff.pixels)
+    }
+
     /// Hymns for Worship has no C clefs: a C clef is a misread one, faint or cut at the photo's
     /// edge. Where the staff is alone in its line right under a lone treble staff, it is that
     /// line's bass staff (201's and 555's read as alto clefs); elsewhere it is left as read
@@ -702,8 +735,7 @@ extension StaffReader {
     /// `shapes`: the shape check, which moves notes the reader put a step or two off their
     /// noteheads (needs the key, and the noteheads the page reader found).
     func readHymn(_ staves: [StaffImage], keyName: String? = nil, shapes: ShapeCheck? = nil) throws -> Melody.Parts {
-        var symbols: [Int: [StaffSymbol]] = [:]
-        for staff in staves { symbols[staff.index] = try read(staff) }
+        let symbols = try Self.symbols(staves, shapes: shapes) { try read($0, round: $1) }
         return Self.parts(staves, symbols: symbols, keyName: keyName, shapes: shapes)
     }
 

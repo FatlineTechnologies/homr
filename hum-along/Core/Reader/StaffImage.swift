@@ -69,6 +69,10 @@ struct StaffImage {
     }
     var noteheads: [Notehead] = []
 
+    /// `pixels` with the noteheads drawn round (Reader/homr/reader.cpp), for shape notes: see
+    /// `StaffReader.symbols`.
+    var roundPixels: [UInt8]? = nil
+
     /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method; the
     /// grid bends only gently). Nil off the grid.
     func staffPoint(page: CGPoint) -> CGPoint? {

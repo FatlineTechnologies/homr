@@ -27,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SLReadStaff : NSObject
 /// 256 × 1280 grayscale, row-major.
 @property(nonatomic, readonly) NSData* pixels;
+/// The same with the noteheads drawn round; nil if that failed.
+@property(nonatomic, readonly, nullable) NSData* roundPixels;
 @property(nonatomic, readonly) NSInteger system;
 @property(nonatomic, readonly) NSInteger index;
 @property(nonatomic, readonly) NSInteger staffInSystem;
