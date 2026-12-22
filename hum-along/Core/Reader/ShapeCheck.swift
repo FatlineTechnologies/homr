@@ -118,6 +118,60 @@ struct ShapeCheck {
     /// The tonic's letter (C D E F G A B = 0–6) of a major key with this many fifths.
     static func tonic(fifths: Int) -> Int { ((fifths * 4) % 7 + 7) % 7 }
 
+    /// How well a reading of a treble staff (or a grand staff's upper half) agrees with the tune as
+    /// printed, 0 to 1. Printed: the top notehead of each column, of those whose shape agrees with
+    /// where they sit (`keynote`: DO's letter, C = 0). Read: the top note of each chord. A pair on
+    /// one step, across from each other, counts; two thirds for the pitch and a third for the
+    /// length, where the ink tells it. `first`: 2 with the first note on the first printed head, 1
+    /// off it, 0 read without a pitch. `begins`: how far
+    /// across that first note is, in staff spaces. Nil with too few noteheads to go by.
+    func agreement(_ symbols: [StaffSymbol], on staff: StaffImage, keynote: Int) -> (share: Double, first: Int, begins: Double)? {
+        struct Mark { var x: Double, step: Int?, length: Rational? }
+        var printed: [Mark] = []
+        let sure = staff.noteheads.filter { h in
+            guard !h.lower, (-2...12).contains(h.position), let d = degree(h.crop) else { return false }
+            return d == ((Self.step(h, bass: false) - keynote) % 7 + 7) % 7
+        }
+        guard let unit = sure.first?.unit else { return nil }
+        for h in sure.sorted(by: { $0.page.x < $1.page.x }) {
+            let m = Mark(x: h.page.x, step: Self.step(h, bass: false), length: h.inkLength)
+            if let last = printed.last, m.x - last.x < 0.8 * unit {
+                if m.step! > last.step! { printed[printed.count - 1] = m }
+            } else { printed.append(m) }
+        }
+        guard printed.count >= 4 else { return nil }
+        var tune: [Mark] = []
+        var joining = false
+        for s in symbols {
+            if s.rhythm == "chord" { joining = true; continue }
+            defer { joining = false }
+            guard s.rhythm.hasPrefix("note"), !s.position.hasPrefix("lower"),
+                  let at = staff.pagePoint(x: Double(s.x), y: Double(s.y)) else { continue }
+            // A note read without a pitch counts too, as one that agrees with nothing,
+            // and over its chord: it may be the melody's (92's first, Dec 22 2026).
+            let m = Mark(x: at.x, step: Melody.step(pitch: s.pitch), length: Melody.duration(of: s.rhythm))
+            if joining, let last = tune.last, abs(m.x - last.x) < 2 * unit {
+                if m.step ?? .max > last.step ?? .max { tune[tune.count - 1] = m }
+            } else { tune.append(m) }
+        }
+        func pair(_ t: Mark, _ p: Mark) -> Double {
+            guard t.step == p.step, abs(t.x - p.x) < Self.reach * unit else { return 0 }
+            return p.length == nil || p.length == t.length ? 1 : 2.0 / 3
+        }
+        // The best pairing in order, as for the longest common run.
+        var best = [Double](repeating: 0, count: printed.count + 1)
+        for t in tune {
+            var diagonal = 0.0
+            for (j, p) in printed.enumerated() {
+                let above = best[j + 1]
+                best[j + 1] = max(above, best[j], diagonal + pair(t, p))
+                diagonal = above
+            }
+        }
+        return (2 * best[printed.count] / Double(tune.count + printed.count), tune.first.map { $0.step == nil ? 0 : pair($0, printed[0]) > 0 ? 2 : 1 } ?? 0,
+                tune.first.map { $0.x / unit } ?? .infinity)
+    }
+
     /// Moves the notes of one staff onto their noteheads where shape and staff position agree.
     /// `bassStaff`: a separate staff in bass clef. Returns how many notes moved.
     ///
@@ -168,11 +222,15 @@ struct ShapeCheck {
                 let w = seen[i]!.written
                 return [w] + heads.filter { abs($0 - w) <= 2 && !kept.contains($0) }.sorted()
             }
-            var best: [Int]?, bestScore = (-1, Int.min)
+            // Between equals, the one that puts the top note on a head: homr often reads three notes
+            // where two are printed (Rock of Ages: A4, F4 and D4 for G4 over E4), and the two heads
+            // went to the lower two, the melody left a step off (Dec 22 2026).
+            var best: [Int]?, bestScore = (-1, Int.min, -1)
             func search(_ k: Int, _ picked: [Int]) {
                 if k == free.count {
                     let on = zip(free, picked).filter { i, p in p != seen[i]!.written }.count
-                    let score = (on, -zip(free, picked).map { i, p in abs(p - seen[i]!.written) }.reduce(0, +))
+                    let score = (on, -zip(free, picked).map { i, p in abs(p - seen[i]!.written) }.reduce(0, +),
+                                 picked[0] != seen[free[0]]!.written ? 1 : 0)
                     if score > bestScore { bestScore = score; best = picked }
                     return
                 }

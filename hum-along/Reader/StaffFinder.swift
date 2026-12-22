@@ -38,7 +38,8 @@ final class StaffFinder {
                                     stem: $0.stem, flags: $0.flags, dotted: $0.dotted)
             }
             return StaffImage(pixels: [UInt8](s.pixels), system: s.system, index: s.index,
-                              staffInSystem: s.staffInSystem, isGrandStaff: s.isGrandStaff, grid: grid, noteheads: heads)
+                              staffInSystem: s.staffInSystem, isGrandStaff: s.isGrandStaff, grid: grid, noteheads: heads,
+                              roundPixels: s.roundPixels.map { [UInt8]($0) })
         }
         return (staffs, log as String? ?? "")
     }

@@ -49,7 +49,11 @@ std::vector<uint8_t> shape_crop(const cv::Mat& gray, double x, double y, double 
 /// staff's grid traces) and stems (long vertical runs), bridge the cuts that leaves, fill hollow
 /// heads, and keep the blobs a notehead's size (two heads close together in a chord make one
 /// tall blob: split it).
-std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gray) {
+///
+/// `classes`: segnet's map; `round_page`: a copy of the page, on which each head found is drawn
+/// again as a round one (filled or hollow, as it is). Not what segnet calls a clef, sharp or flat,
+/// nor what has neither a stem nor a hollow middle.
+std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gray, const cv::Mat& classes, cv::Mat& round_page) {
     std::vector<StaffNotehead> out;
     if (staff.grid.empty()) return out;
     std::vector<double> units;
@@ -83,22 +87,49 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             if (a < b) gl(cv::Range(a, b), cv::Range(x - x0, x - x0 + 1)) = 255;
         }
     hl |= bw & gl;
-    cv::bitwise_and(bw, ~(hl | vl), rest);
-    // Taking out the staff lines cuts a notehead that sits on one in two (544's tenor triangle
-    // on the bass staff's top line): put back line pixels with ink just above and below.
-    cv::Mat back;
-    cv::morphologyEx(rest, back, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, int(u * 0.5) | 1}));
-    rest |= back & hl;
-    int g = std::max(3, int(u * 0.25)) | 1;
-    cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, g}));
-    cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {g, 1}));
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(rest, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-    cv::Mat filled = cv::Mat::zeros(rest.size(), CV_8U), labels, stats, centroids;
-    cv::drawContours(filled, contours, -1, cv::Scalar(255), cv::FILLED);
-    int t = std::max(3, int(u * 0.2)) | 1;
-    cv::morphologyEx(filled, filled, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_ELLIPSE, {t, t}));
-    int n = cv::connectedComponentsWithStats(filled, labels, stats, centroids);
+    // Hollow heads drawn with a thin outline (sheet music from a computer, Dec 22 2026: nearly
+    // every half and whole note went unfound): taking the lines out opens the outline, and there
+    // is nothing left to fill. So fill them first: the small white areas shut in by ink, at least
+    // 3 in 10 of whose edge is a head's outline. One shut in by staff lines, stems and barlines
+    // alone is just the space between them.
+    cv::Mat outline, whites, wstats, wcent, solid = bw.clone();
+    cv::bitwise_and(bw, ~(hl | vl), outline);
+    int nw = cv::connectedComponentsWithStats(~bw, whites, wstats, wcent, 4);
+    for (int i = 1; i < nw; i++) {
+        int wx = wstats.at<int>(i, cv::CC_STAT_LEFT), wy = wstats.at<int>(i, cv::CC_STAT_TOP);
+        int ww = wstats.at<int>(i, cv::CC_STAT_WIDTH), wh = wstats.at<int>(i, cv::CC_STAT_HEIGHT);
+        if (ww < 0.2 * u || ww > 1.7 * u || wh > 1.3 * u || wstats.at<int>(i, cv::CC_STAT_AREA) < 0.03 * u * u) continue;
+        if (wx == 0 || wy == 0 || wx + ww >= bw.cols || wy + wh >= bw.rows) continue;
+        cv::Rect around(wx - 1, wy - 1, ww + 2, wh + 2);
+        cv::Mat white = whites(around) == i, ring;
+        cv::dilate(white, ring, cv::getStructuringElement(cv::MORPH_RECT, {3, 3}));
+        ring &= ~white;
+        cv::Mat drawn = ring & outline(around);
+        if (cv::countNonZero(drawn) >= 0.3 * cv::countNonZero(ring)) solid(around).setTo(255, white);
+    }
+    // Blobs a notehead could be, twice over: of the ink as it is, then with the hollow heads
+    // filled, for the heads the first way misses. Filling alone lost some it finds (243's crossed
+    // pairs of hollow heads, Dec 22 2026).
+    cv::Mat filled, labels[2], stats[2], centroids;
+    int n[2];
+    for (int pass : {0, 1}) {
+        cv::bitwise_and(pass ? solid : bw, ~(hl | vl), rest);
+        // Taking out the staff lines cuts a notehead that sits on one in two (544's tenor triangle
+        // on the bass staff's top line): put back line pixels with ink just above and below.
+        cv::Mat back;
+        cv::morphologyEx(rest, back, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, int(u * 0.5) | 1}));
+        rest |= back & hl;
+        int g = std::max(3, int(u * 0.25)) | 1;
+        cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {1, g}));
+        cv::morphologyEx(rest, rest, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {g, 1}));
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(rest, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        filled = cv::Mat::zeros(rest.size(), CV_8U);
+        cv::drawContours(filled, contours, -1, cv::Scalar(255), cv::FILLED);
+        int t = std::max(3, int(u * 0.2)) | 1;
+        cv::morphologyEx(filled, filled, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_ELLIPSE, {t, t}));
+        n[pass] = cv::connectedComponentsWithStats(filled, labels[pass], stats[pass], centroids);
+    }
     // For the rhythm check: dots are the small round blobs left with the lines and stems out.
     cv::Mat specks, slabels, sstats, scentroids;
     cv::bitwise_and(bw, ~(hl | vl), specks);
@@ -146,6 +177,8 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
     auto clean_ink = [&](int x, int y) { return x >= 0 && y >= 0 && x < clean.cols && y < clean.rows && clean.at<uint8_t>(y, x); };
     std::vector<cv::Point2d> centres_roi;  // every head found, filled in below
     std::vector<std::array<double, 3>> geo;  // per head in `out`: its centre row, left and right, roi
+    struct Blob { int pass, label; double top, bottom, line_y; };  // its blob, its rows of it, and its line's or space's row, roi
+    std::vector<Blob> blobs;
     auto near_head = [&](double x, double y) {
         for (auto& c : centres_roi)
             if (std::abs(c.x - x) < 0.8 * u && std::abs(c.y - y) < 0.6 * u) return true;
@@ -200,10 +233,12 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         }
         return joined && rows >= 0.6 * u ? 1 : 0;
     };
-    for (int i = 1; i < n; i++) {
-        double bx = stats.at<int>(i, cv::CC_STAT_LEFT), by = stats.at<int>(i, cv::CC_STAT_TOP);
-        double w = stats.at<int>(i, cv::CC_STAT_WIDTH), h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
-        double area = stats.at<int>(i, cv::CC_STAT_AREA);
+    size_t found = 0;
+    for (int pass : {0, 1}) for (int i = 1; i < n[pass]; i++) {
+        const cv::Mat& stats_ = stats[pass];
+        double bx = stats_.at<int>(i, cv::CC_STAT_LEFT), by = stats_.at<int>(i, cv::CC_STAT_TOP);
+        double w = stats_.at<int>(i, cv::CC_STAT_WIDTH), h = stats_.at<int>(i, cv::CC_STAT_HEIGHT);
+        double area = stats_.at<int>(i, cv::CC_STAT_AREA);
         // Taking out a stem that runs down a head's side leaves it a little narrower (425's
         // pickup chord: 0.796 staff spaces). Two heads a third apart, joined by the line put back
         // between them, stand about 2.6 spaces tall (472's first chord, G4 over D4).
@@ -239,6 +274,14 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
                 }
             }
         }
+        // Filled in: only where the plain ink gave nothing (`found` counts the first pass's heads).
+        if (pass == 0) found = centres_roi.size() + centres.size();
+        auto known = [&](double cy) {
+            for (size_t k = 0; k < std::min(found, centres_roi.size()); k++)
+                if (std::abs(centres_roi[k].x - (bx + w / 2)) < 0.8 * u && std::abs(centres_roi[k].y - cy) < 0.8 * u) return true;
+            return false;
+        };
+        if (pass == 1 && std::any_of(centres.begin(), centres.end(), known)) continue;
         for (double cy : centres) {
             double x = x0 + bx + w / 2, y = y0 + cy;
             const StaffPoint p = point_at(staff, x);
@@ -256,11 +299,15 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             if (!head.crop.empty()) {
                 out.push_back(std::move(head));
                 geo.push_back({cy, double(bx), double(bx + w)});
+                bool first = cy == centres.front(), last = cy == centres.back();
+                double mid = by + h / 2;
+                blobs.push_back({pass, i, first ? by : mid, last ? by + h : mid, five.y[4] - (out.back().position - 1) * five.average_unit_size / 2 - y0});
                 centres_roi.push_back({bx + w / 2, cy});
             }
         }
     }
     // Each head's length from the ink (for the rhythm check), once every head is known.
+    std::vector<double> reach(out.size(), 0);  // how far its stem runs past it
     for (size_t j = 0; j < out.size(); j++) {
         auto& hd = out[j];
         // Its stem: up from its right side or down from its left, at least 2.5 spaces long
@@ -278,6 +325,7 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             double top = trace(down_x, rcy, -1), bot = trace(down_x, rcy, 1);
             if (bot - top >= 2.5 * u && bot - rcy >= 1.0 * u && bot - rcy > best_ext) tip = bot, sx = down_x, hd.stem = -1;
         }
+        reach[j] = std::abs(tip - rcy);
         if (hd.stem) {
             // The stem's width where it's narrowest between head and end (a flag widens its end).
             int sl = sx, sr = sx, w = 1 << 30;
@@ -316,6 +364,101 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             break;
         }
     }
+    // The heads drawn round on `round_page`.
+    struct Drawn { cv::Point2f at; float unit; bool hollow; uint8_t ink, paper; };
+    std::vector<Drawn> drawn;
+    cv::Mat page = round_page(cv::Rect(x0, y0, x1 - x0, y1 - y0)), kinds = classes(cv::Rect(x0, y0, x1 - x0, y1 - y0));
+    // The clef and key signature end here: the last of segnet's clef-and-key ink from the left, with
+    // no gap over 2.5 spaces. The time signature is within 3 more.
+    double lead = 0;
+    for (int x = 0; x < kinds.cols && x < lead + (lead > 0 ? 2.5 : 8) * u; x++)
+        if (cv::countNonZero(kinds.col(x) == 3) > 0.3 * u) lead = x;
+    // How much darker than the paper the heads are: the middle one.
+    double dark = 0;
+    {
+        std::vector<double> all;
+        for (size_t j = 0; j < out.size(); j++) {
+            cv::Rect r(int(geo[j][1]), int(blobs[j].top), int(geo[j][2] - geo[j][1]), std::max(1, int(blobs[j].bottom - blobs[j].top)));
+            double paper = 255;
+            cv::minMaxLoc(roi(r), nullptr, &paper);
+            if (cv::countNonZero(bw(r))) all.push_back(paper - cv::mean(roi(r), bw(r))[0]);
+        }
+        if (!all.empty()) {
+            std::nth_element(all.begin(), all.begin() + all.size() / 2, all.end());
+            dark = all[all.size() / 2];
+        }
+    }
+    cv::Mat depth;  // how far in from the ink's edge each pixel is
+    cv::distanceTransform(bw, depth, cv::DIST_L2, cv::DIST_MASK_PRECISE);
+    for (size_t j = 0; j < out.size(); j++) {
+        auto& hd = out[j];
+        auto& b = blobs[j];
+        double left = geo[j][1], right = geo[j][2];
+        if (hd.position < -2 || hd.position > 12 || right - left > 1.7 * u) continue;
+        cv::Rect r(int(left), int(b.top), int(right - left), std::max(1, int(b.bottom - b.top)));
+        cv::Mat mine = labels[b.pass](r) == b.label;
+        int size = cv::countNonZero(mine), white = cv::countNonZero(mine & solid(r) & ~bw(r));
+        if (size == 0 || cv::countNonZero(mine & (kinds(r) == 3)) > 0.15 * size) continue;
+        // Hollow: white shut in, and nowhere thicker than an outline. White alone won't do: a black
+        // diamond's or triangle's slope shuts in a corner with its stem and a staff line.
+        double thick = 0;
+        cv::minMaxLoc(depth(r), nullptr, &thick, nullptr, nullptr, mine);
+        bool hollow = white > 0.05 * size && thick < 0.24 * u, called = cv::countNonZero(mine & (kinds(r) == 2)) > 0.3 * size;
+        // No note is hollow with a flag: that's the space between a flag and its stem.
+        if (hollow && hd.flags > 0) continue;
+        if (!called) {  // segnet doesn't call it a notehead (it misses most triangles and flags)
+            if (hd.stem == 0 && !hollow) continue;
+            // A stem runs on 2.5 spaces or more past its last head. Less: a flag's foot, a rest, a time signature.
+            if (hd.stem != 0 && reach[j] < 2.2 * u) continue;
+            if (left < lead + 3 * u && hd.stem != 1) continue;
+            // An eighth note's flag, its stem running down from the flag's left side to a head there.
+            bool flag = false;
+            for (size_t k = 0; k < out.size() && !flag; k++)
+                flag = hd.stem == -1 && out[k].stem == 1 && std::abs(geo[k][2] - left) < 0.4 * u && geo[k][0] > geo[j][0] && geo[k][0] - geo[j][0] < 5 * u;
+            if (flag) continue;
+        }
+        double ink = cv::mean(roi(r), bw(r))[0], paper = 255;
+        cv::minMaxLoc(roi(r), nullptr, &paper);
+        // As dark as the page's other heads: a screen's ripples leave faint blots on blank paper.
+        if (paper - ink < 0.5 * dark) continue;
+        // Ink above and below the middle of where it would go (a flag-shaped head fills a third of
+        // one half). A tie or slur touching a head makes its blob taller, and its middle a step off.
+        double mx = (left + right) / 2;
+        auto half_full = [&](int dir) {
+            int in = 0, all = 0;
+            for (int dy = int(0.08 * u) + 1; dy <= int(0.38 * u); dy++)
+                for (int dx = -int(0.4 * u); dx <= int(0.4 * u); dx++) {
+                    int px = int(mx) + dx, py = int(std::lround(b.line_y)) + dir * dy;
+                    if (px < 0 || py < 0 || px >= bw.cols || py >= bw.rows) continue;
+                    all++;
+                    in += solid.at<uint8_t>(py, px) && !(gl.at<uint8_t>(py, px) && !filled.at<uint8_t>(py, px));
+                }
+            return all > 0 && in >= 0.25 * all;
+        };
+        if (!half_full(-1) || !half_full(1)) continue;
+        // The old head goes, its soft edge too, but not the staff lines and stem through it.
+        int m = std::max(1, int(std::lround(0.08 * u)));
+        cv::Rect wide(std::max(0, r.x - m), std::max(0, r.y - m), 0, 0);
+        wide.width = std::min(page.cols, r.x + r.width + m) - wide.x;
+        wide.height = std::min(page.rows, r.y + r.height + m) - wide.y;
+        cv::Mat off = labels[b.pass](wide) == b.label;
+        cv::dilate(off, off, cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * m + 1, 2 * m + 1}));
+        // Two heads stacked are tall enough to pass for a stem (`vl`): only their sides can be one.
+        cv::Mat keep = vl(wide).clone();
+        int side = std::max(1, int(std::lround(0.2 * u))), in0 = int(left) + side - wide.x, in1 = int(right) - side - wide.x;
+        if (in1 > in0) keep.colRange(std::max(0, in0), std::min(keep.cols, in1)).setTo(0);
+        keep |= hl(wide);
+        page(wide).setTo(paper, off & ~keep);
+        drawn.push_back({cv::Point2f(float((left + right) / 2), float(b.line_y)), float(hd.unit), hollow, uint8_t(ink), uint8_t(paper)});
+    }
+    for (auto& d : drawn) {
+        // Eight times finer than a pixel, so small heads keep their shape.
+        auto at = [](cv::Point2f p) { return cv::Point(int(std::lround(p.x * 8)), int(std::lround(p.y * 8))); };
+        auto axes = [&](double a, double b) { return cv::Size(int(std::lround(a * d.unit * 8)), int(std::lround(b * d.unit * 8))); };
+        cv::ellipse(page, at(d.at), axes(0.68, 0.47), -22, 0, 360, cv::Scalar(d.ink), cv::FILLED, cv::LINE_AA, 3);
+        if (d.hollow) cv::ellipse(page, at(d.at), axes(0.55, 0.25), -32, 0, 360, cv::Scalar(d.paper), cv::FILLED, cv::LINE_AA, 3);
+    }
+    roi.copyTo(page, hl);  // the staff lines run on through hollow heads
     return out;
 }
 
@@ -387,7 +530,12 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
                 }
                 out.grid.push_back(row);
             }
-            for (auto& h : find_noteheads(staff, p.preprocessed)) {
+            cv::Mat round_page = p.preprocessed.clone();
+            auto noteheads = find_noteheads(staff, p.preprocessed, classes, round_page);
+            try {
+                out.round_image = prepare_staff_image(staff, round_page, regions).image;
+            } catch (const std::exception&) {}
+            for (auto& h : noteheads) {
                 h.page = {h.page.x / sx + crop_tl.x, h.page.y / sy + crop_tl.y};
                 h.unit /= sy;
                 out.noteheads.push_back(std::move(h));

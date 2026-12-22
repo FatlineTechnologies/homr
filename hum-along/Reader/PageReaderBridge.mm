@@ -28,12 +28,14 @@
 @implementation SLReadStaff {
 @public
     NSData* _pixels;
+    NSData* _roundPixels;
     NSInteger _system, _index, _staffInSystem;
     BOOL _isGrandStaff;
     NSArray<NSValue*>* _grid;
     NSArray<SLNotehead*>* _noteheads;
 }
 - (NSData*)pixels { return _pixels; }
+- (nullable NSData*)roundPixels { return _roundPixels; }
 - (NSInteger)system { return _system; }
 - (NSInteger)index { return _index; }
 - (NSInteger)staffInSystem { return _staffInSystem; }
@@ -122,6 +124,10 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
             SLReadStaff* r = [SLReadStaff new];
             cv::Mat img = s.image.isContinuous() ? s.image : s.image.clone();
             r->_pixels = [NSData dataWithBytes:img.data length:img.total()];
+            if (!s.round_image.empty()) {
+                cv::Mat round = s.round_image.isContinuous() ? s.round_image : s.round_image.clone();
+                r->_roundPixels = [NSData dataWithBytes:round.data length:round.total()];
+            }
             r->_system = s.system;
             r->_index = s.index;
             r->_staffInSystem = s.staff_in_system;
