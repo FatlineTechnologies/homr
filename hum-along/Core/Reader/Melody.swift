@@ -17,6 +17,9 @@ enum Melody {
         var step: Int? = nil     // letter and octave as written: octave × 7 + C D E F G A B (0–6)
         var unpitched = false    // a note homr gave a rhythm but no pitch (midi is nil, yet not a rest)
         var slur = "."           // homr's slur mark: slurStart, slurStop, slurStart_slurStop or none
+        var bar = 0              // barlines before it on its staff; once the bars are fitted, its bar in `Parts.bars`
+        var chord = 0            // which of its staff's chords it was read in
+        var rhythmOdds: Float = 1  // as its symbol's
         /// A tie from this note: homr reads ties as slurs, so a slur to the same pitch.
         func tied(to next: Note) -> Bool {
             slur.hasPrefix("slurStart") && next.slur.hasSuffix("slurStop") && midi != nil && midi == next.midi
@@ -28,6 +31,8 @@ enum Melody {
         var soprano: [Note] = [], alto: [Note] = [], tenor: [Note] = [], bass: [Note] = []
         /// The key the notes were read in (fifths), when there was one.
         var fifths: Int? = nil
+        /// The bars the notes stand in, when the hymn's bar is known (`BarFitter`).
+        var bars: [BarFitter.Bar] = []
     }
 
     // MARK: Symbols → notes
@@ -202,6 +207,12 @@ enum Melody {
         timed(symbols, grandStaff: grandStaff).bars
     }
 
+    /// The barlines and repeats themselves, one for each of `barlines`.
+    static func barMarks(_ symbols: [StaffSymbol], grandStaff: Bool) -> [StaffSymbol] {
+        chords(grandStaff ? symbols : symbols.filter { !$0.position.hasPrefix("lower") })
+            .compactMap { $0.first { $0.rhythm.contains("barline") || $0.rhythm.hasPrefix("repeat") } }
+    }
+
     private static func timed(_ symbols: [StaffSymbol], grandStaff: Bool, staff: Int = 0,
                               key: Int? = nil, spelling: Spelling = .standard) -> (notes: [Note], bars: [Rational]) {
         let kept = grandStaff ? symbols : symbols.filter { !$0.position.hasPrefix("lower") }
@@ -224,7 +235,7 @@ enum Melody {
                (odds[a < 0 ? "b" : "#"] ?? 0) >= unsureThreshold { return a }
             return nil
         }
-        for group in chords(kept) {
+        for (chord, group) in chords(kept).enumerated() {
             if key == nil, let k = group.lazy.compactMap({ s in
                 s.rhythm.hasPrefix("keySignature_") ? Int(s.rhythm.dropFirst("keySignature_".count)) : nil }).first {
                 keyAlter = keyAlters(fifths: k)
@@ -279,7 +290,8 @@ enum Melody {
                     let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
                                     x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch),
-                                    unpitched: m == nil && !s.rhythm.hasPrefix("rest"), slur: s.slur))
+                                    unpitched: m == nil && !s.rhythm.hasPrefix("rest"), slur: s.slur,
+                                    bar: bars.count, chord: chord, rhythmOdds: s.rhythmOdds ?? 1))
                 }
                 clock.advance(timed)
             }

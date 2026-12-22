@@ -14,6 +14,8 @@ struct StaffSymbol: Codable, Equatable {
     var y: Float
     /// The decoder's probability for each lift (`_`, `#`, `b`, `N`, …), when read by StaffReader.
     var liftOdds: [String: Float]? = nil
+    /// The decoder's probability for the rhythm it chose: a length it wasn't sure of is changed sooner (`BarFitter`).
+    var rhythmOdds: Float? = nil
 }
 
 /// Staff image → symbols: homr's transformer (encoder, then greedy decoding) on Core ML.
@@ -98,6 +100,7 @@ final class StaffReader {
             let probs = softmaxLastAxis(lifts)
             symbol.liftOdds = Dictionary(uniqueKeysWithValues: zip(vocab.lift, probs))
         }
+        if let rhythms = out.featureValue(for: "out_rhythms")?.multiArrayValue { symbol.rhythmOdds = softmaxLastAxis(rhythms)[r] }
         return (symbol, Tokens(rhythm: r, pitch: p, lift: l, articulation: a, slur: s))
     }
 
@@ -192,11 +195,18 @@ extension StaffReader {
     /// quarters, most bars came to five beats, and only a bar of six let the hollow ones grow.
     static func fittedBars(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int? = nil) -> [Int: [StaffSymbol]] {
         let bars = staves.compactMap { s in symbols[s.index].map { Melody.barlines($0, grandStaff: s.isGrandStaff) } }
-        guard let common = commonBar(bars) ?? innerBar(bars, beats: codeBeats) else { return symbols }
-        func fitted(_ bar: Rational) -> [Int: [StaffSymbol]] {
+        let change = fitsBars ? newMetre(staves, symbols: symbols) : nil
+        guard let common = change?.after ?? commonBar(bars) ?? innerBar(bars, beats: codeBeats) else { return symbols }
+        func fitted(_ usual: Rational) -> [Int: [StaffSymbol]] {
             var out = symbols
             for s in staves {
                 if let read = symbols[s.index] {
+                    var bar = usual
+                    if let change {
+                        // A line the bar changes inside has two: only `BarFitter` can tell which of them a bar should have.
+                        if s.system == change.system, change.x.isFinite { continue }
+                        if s.system < change.system { bar = change.before }
+                    }
                     let inked = fitBarsByInk(fitWholeNotes(read, grandStaff: s.isGrandStaff, bar: bar), on: s, bar: bar)
                     let long = fitLongBars(inked, on: s, bar: bar)
                     out[s.index] = fitLeftoverBars(fitShortBars(long, on: s, bar: bar), on: s, bar: bar)
@@ -213,7 +223,7 @@ extension StaffReader {
             }
         }
         let usual = fitted(common)
-        guard let beats = codeBeats, beats > 0 else { return usual }
+        guard change == nil, let beats = codeBeats, beats > 0 else { return usual }
         let allowed = [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
         guard !allowed.contains(common) else { return usual }
         // A tie goes to the code: the usual bar is one it rules out.
@@ -800,14 +810,145 @@ extension StaffReader {
                 && abs($0.page.y - at.y) < 2 * $0.unit && (-2...12).contains($0.position) }
             return !heads.isEmpty && heads.allSatisfy(\.looksHollow)
         }
+        var bars: [BarFitter.Bar] = []
+        if fitsBars, let bar = hymnBar(staves, symbols: symbols, codeBeats: codeBeats) {
+            // One staff rests through the pickup: that it is one is no misreading.
+            let first = withoutPickupRest(lines[0].notes, bar: bar), ledIn = first.count < lines[0].notes.count
+            lines[0].notes = first
+            bars = BarFitter(staves, symbols: symbols, bar: bar, change: newMetre(staves, symbols: symbols)).fit(&lines, systems: systems, ledIn: ledIn)
+        }
         for line in lines {
-            let notes = line.notes.map { n in var n = n; n.start = n.start + offset; return n }
+            let notes = bars.isEmpty ? line.notes.map { n in var n = n; n.start = n.start + offset; return n }
+                : line.notes.filter { $0.duration > Rational(0) }
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
         }
         var parts = Melody.parts(all)
         parts.fifths = key
+        parts.bars = bars
         return parts
+    }
+
+    /// Whether `parts` puts the notes on the beat (`BarFitter`). `var` for hymn-check to compare.
+    static var fitsBars = true
+
+    /// The bars hymns have.
+    private static let metres = [Rational(1, 2), Rational(3, 4), Rational(1), Rational(3, 2), Rational(9, 8)]
+
+    /// The hymn's bar for `BarFitter`: what most bars agree on, else the pitch code's, else, with no
+    /// code, the bar most inner bars have or that most lengths are whole ones of.
+    static func hymnBar(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int?) -> Rational? {
+        let bars = topBarlines(staves, symbols: symbols).map(\.ends)
+        if let c = newMetre(staves, symbols: symbols) { return c.after }
+        if let b = commonBar(bars) { return b }
+        if let codeBeats, bars.contains(where: { !$0.isEmpty }),
+           let b = codeBar(codeBeats, bars: bars, unit: timeUnit(staves, symbols: symbols)) { return b }
+        guard codeBeats == nil else { return nil }
+        return innerBar(bars, allowed: metres) ?? sharedBar(bars)
+    }
+
+    /// When the barlines come on each system's top staff.
+    private static func topBarlines(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [(system: Int, ends: [Rational])] {
+        pairedSystems(staves, symbols: symbols).compactMap { system in
+            system.min { $0.staffInSystem < $1.staffInSystem }.map { ($0.system, Melody.barlines(symbols[$0.index] ?? [], grandStaff: $0.isGrandStaff)) }
+        }
+    }
+
+    /// The bar that most lengths are whole ones of, a line's last with the next line's first, where
+    /// barlines were missed. At least three must be, and half again as many as for any other.
+    static func sharedBar(_ bars: [[Rational]]) -> Rational? {
+        let lines = bars.filter { !$0.isEmpty }
+        var lengths: [Rational] = []
+        for (i, line) in lines.enumerated() {
+            let between = zip(line, line.dropFirst()).map { $1 - $0 }
+            lengths += between.dropLast() + [between.last ?? Rational(0)]
+            if i + 1 < lines.count { lengths.append((between.last ?? line[0]) + lines[i + 1][0]) }
+        }
+        lengths = lengths.filter { $0 > Rational(0) }
+        let counts = metres.dropFirst().map { bar in (bar, lengths.filter { ($0 / bar).den == 1 }.count) }
+        let ranked = counts.enumerated().sorted { ($1.element.1, $0.offset) < ($0.element.1, $1.offset) }.map(\.element)
+        return ranked[0].1 >= 3 && ranked[0].1 * 2 >= ranked[1].1 * 3 ? ranked[0].0 : nil
+    }
+
+    /// Where a time signature stands inside a line, after a barline and with notes on both sides of
+    /// it, the hymn goes on in another bar (Sweet Will of God: the verse in 4/4, the chorus in 3/4).
+    /// homr reads only the signature's bottom number, so each side's bar is the length most of its
+    /// own bars have. Nil where there is no such place, or more than one, or the sides don't tell two
+    /// bars apart. As Android's `newMetre`.
+    static func newMetre(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> BarFitter.Change? {
+        func notes(_ s: ArraySlice<StaffSymbol>) -> Bool { s.contains { $0.rhythm.hasPrefix("note") } }
+        func cut(_ s: StaffSymbol) -> Bool { s.rhythm.contains("barline") || s.rhythm.hasPrefix("repeat") }
+        var places: [(system: Int, x: Double, bars: Int)] = []
+        for staff in staves {
+            let read = symbols[staff.index] ?? []
+            let at = read.indices.filter { i in
+                read[i].rhythm.hasPrefix("timeSignature/") && notes(read[..<i]) && notes(read[i...]) && read[..<i].contains(where: cut)
+            }
+            guard at.count == 1, let x = staff.pagePoint(x: Double(read[at[0]].x), y: Double(read[at[0]].y)).map({ Double($0.x) }),
+                  !places.contains(where: { $0.system == staff.system }) else { continue }
+            places.append((staff.system, x, Melody.barlines(Array(read[..<at[0]]), grandStaff: staff.isGrandStaff).count))
+        }
+        guard places.count == 1, let place = places.first else { return newMetreOnALine(staves, symbols: symbols) }
+        let lines = topBarlines(staves, symbols: symbols)
+        // The length most bars have; a line's first counts, but not the hymn's, which may be a pickup.
+        func most(_ all: [[Rational]]) -> Rational? {
+            var counts: [Rational: Int] = [:]
+            for ends in all { for (a, b) in zip(ends, ends.dropFirst()) where metres.contains(b - a) { counts[b - a, default: 0] += 1 } }
+            let ranked = counts.sorted { $0.value > $1.value }
+            guard let top = ranked.first, top.value >= 2, ranked.count < 2 || top.value > ranked[1].value else { return nil }
+            return top.key
+        }
+        guard let before = most(lines.enumerated().filter { $0.element.system <= place.system }.map { i, l in
+                  (i > 0 ? [Rational(0)] : []) + (l.system == place.system ? Array(l.ends.prefix(place.bars)) : l.ends) }),
+              let after = most(lines.filter { $0.system >= place.system }.map { l in
+                  l.system == place.system ? Array(l.ends.dropFirst(place.bars)) : [Rational(0)] + l.ends }),
+              before != after else { return nil }
+        return BarFitter.Change(system: place.system, x: place.x, before: before, after: after)
+    }
+
+    /// The same where the new signature opens a line, as Sweet Will of God's chorus does in both of
+    /// Trevor's books: homr sees a signature at the start of a line after the first, and most bars
+    /// before it have one length and most from it on another, three at least on either side (a
+    /// line's last bar with the next line's first counts as one).
+    private static func newMetreOnALine(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> BarFitter.Change? {
+        let lines = topBarlines(staves, symbols: symbols)
+        func most(_ part: ArraySlice<(system: Int, ends: [Rational])>, opens: Bool) -> (bar: Rational, count: Int)? {
+            let part = part.filter { !$0.ends.isEmpty }
+            var bars: [[Rational]] = []  // what each bar may be: its length, or either half of a join and the two together
+            for (i, line) in part.enumerated() {
+                let own = line.ends.indices.map { line.ends[$0] - ($0 == 0 ? Rational(0) : line.ends[$0 - 1]) }
+                if i == 0, !opens { bars.append([own[0]]) }
+                bars += own.dropFirst().dropLast().map { [$0] }
+                if i + 1 < part.count { bars.append([own.last!, part[i + 1].ends[0], own.last! + part[i + 1].ends[0]]) } else if own.count > 1 { bars.append([own.last!]) }
+            }
+            let best = metres.map { m in (m, bars.filter { $0.contains(m) }.count) }.enumerated().max { ($0.element.1, -$0.offset) < ($1.element.1, -$1.offset) }!.element
+            return best.1 >= 3 && best.1 * 2 > bars.count ? best : nil
+        }
+        var best: (change: BarFitter.Change, count: Int)?
+        for k in lines.indices.dropFirst() {
+            let shown = staves.contains { s in
+                s.system == lines[k].system && (symbols[s.index] ?? []).prefix { !$0.rhythm.hasPrefix("note") && !$0.rhythm.hasPrefix("rest") }
+                    .contains { $0.rhythm.hasPrefix("timeSignature/") }
+            }
+            guard shown, let before = most(lines[..<k], opens: true), let after = most(lines[k...], opens: false), before.bar != after.bar,
+                  before.count + after.count > best?.count ?? 0 else { continue }
+            best = (BarFitter.Change(system: lines[k].system, x: -.infinity, before: before.bar, after: after.bar), before.count + after.count)
+        }
+        return best?.change
+    }
+
+    /// A hymn's first line without the whole rest of one staff's opening bar where the other staff's
+    /// notes come to less than a bar: that bar is the pickup, and a rest centred in it lasts no
+    /// longer than the pickup does.
+    private static func withoutPickupRest(_ notes: [Melody.Note], bar: Rational) -> [Melody.Note] {
+        for lower in [false, true] {
+            let resting = notes.filter { $0.bar == 0 && $0.isUpperStaff != lower }, singing = notes.filter { $0.bar == 0 && $0.isUpperStaff == lower }
+            guard !resting.isEmpty, resting.allSatisfy({ $0.midi == nil && !$0.unpitched }), resting.contains(where: { $0.duration >= Rational(1) }) else { continue }
+            var seen: Set<Int> = [], sung = Rational(0)
+            for n in singing where n.midi != nil && seen.insert(n.chord).inserted { sung = sung + n.duration }
+            if sung > Rational(0), sung < bar { return notes.filter { !($0.bar == 0 && $0.isUpperStaff != lower) } }
+        }
+        return notes
     }
 
     /// The key from the shape notes, for a hymn with no pitch code: homr misreads key signatures
@@ -861,6 +1002,15 @@ extension StaffReader {
         else { return nil }
         let first = bars.first?.first ?? bar
         return Meter(bar: bar.double * 4, pickup: first < bar ? first.double * 4 : 0)
+    }
+
+    /// The meter of the bars the notes were fitted to, so that the count-in and the first bars go by
+    /// the notes hummed: the bar the hymn begins in, and its pickup. Nil where none were fitted.
+    static func meter(_ parts: Melody.Parts, _ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int? = nil) -> Meter? {
+        guard let first = parts.bars.first else { return nil }
+        let fixed = fittedBars(staves, symbols: hymnClefs(staves, symbols: symbols), codeBeats: codeBeats)
+        guard let bar = newMetre(staves, symbols: fixed)?.before ?? hymnBar(staves, symbols: fixed, codeBeats: codeBeats) else { return nil }
+        return Meter(bar: bar.double * 4, pickup: first.length < bar ? first.length.double * 4 : 0)
     }
 
     /// The bottom number of the printed time signature (4 in 3/4, 8 in 6/8), the one homr read
@@ -1090,11 +1240,14 @@ extension StaffReader {
     /// code's beats allow it (the 2059 photo's 4½: three of its four inner bars).
     static func innerBar(_ bars: [[Rational]], beats: Int?) -> Rational? {
         guard let beats, beats > 0 else { return nil }
+        return innerBar(bars, allowed: [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)])
+    }
+
+    static func innerBar(_ bars: [[Rational]], allowed: [Rational]) -> Rational? {
         var counts: [Rational: Int] = [:]
         for line in bars {
             for (a, b) in zip(line, line.dropFirst()).dropLast() where a < b { counts[b - a, default: 0] += 1 }
         }
-        let allowed = [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
         guard let best = counts.max(by: { $0.value < $1.value }), best.value >= 3,
               best.value * 2 > counts.values.reduce(0, +), allowed.contains(best.key) else { return nil }
         return best.key
