@@ -224,8 +224,8 @@ extension StaffReader {
         }
         let usual = fitted(common)
         guard change == nil, let beats = codeBeats, beats > 0 else { return usual }
-        let allowed = [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
-        guard !allowed.contains(common) else { return usual }
+        guard !codeAllows(common, beats: beats) else { return usual }
+        let allowed = codeBars(beats)
         // A tie goes to the code: the usual bar is one it rules out.
         var best: (out: [Int: [StaffSymbol]], whole: Int)?
         for bar in allowed {
@@ -842,7 +842,7 @@ extension StaffReader {
     static func hymnBar(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], codeBeats: Int?) -> Rational? {
         let bars = topBarlines(staves, symbols: symbols).map(\.ends)
         if let c = newMetre(staves, symbols: symbols) { return c.after }
-        if let b = commonBar(bars) { return b }
+        if let b = commonBar(bars), codeAllows(b, beats: codeBeats) { return b }
         if let codeBeats, bars.contains(where: { !$0.isEmpty }),
            let b = codeBar(codeBeats, bars: bars, unit: timeUnit(staves, symbols: symbols)) { return b }
         guard codeBeats == nil else { return nil }
@@ -1002,7 +1002,7 @@ extension StaffReader {
                 .map { Melody.barlines(symbols[$0.index]!, grandStaff: $0.isGrandStaff) }
         }
         // With no barline found at all there's no pickup to go by: no meter (the app then guesses).
-        guard let bar = commonBar(bars) ?? codeBeats.flatMap({ beats in bars.contains { !$0.isEmpty }
+        guard let bar = commonBar(bars).flatMap({ codeAllows($0, beats: codeBeats) ? $0 : nil }) ?? codeBeats.flatMap({ beats in bars.contains { !$0.isEmpty }
             ? codeBar(beats, bars: bars, unit: timeUnit(staves, symbols: symbols)) : nil })
         else { return nil }
         let first = bars.first?.first ?? bar
@@ -1028,6 +1028,18 @@ extension StaffReader {
             }
         }
         return counts.max { $0.value < $1.value }?.key
+    }
+
+    /// The bars a pitch code's beat count can stand for (see `codeBar`).
+    private static func codeBars(_ beats: Int) -> [Rational] {
+        [Rational(beats, 4), Rational(beats, 2), Rational(3 * beats, 8), Rational(3 * beats, 4)]
+    }
+
+    /// Whether the code's beats can make this bar. Halves read as quarters can leave most bars of
+    /// a hymn in three a wrong length they agree on (201's "C-3-SOL" in fours: Dec 22 2026).
+    private static func codeAllows(_ bar: Rational, beats: Int?) -> Bool {
+        guard let beats, beats > 0 else { return true }
+        return codeBars(beats).contains(bar)
     }
 
     /// The bar from the pitch code's beat count when the barlines alone don't settle it. A code's
