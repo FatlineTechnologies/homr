@@ -203,9 +203,17 @@ struct ShapeCheck {
             guard let shape = degree(seen[i]!.here[k].crop) else { return false }
             return shape == ((seen[i]!.steps[k] - tonic) % 7 + 7) % 7
         }
+        // Tied from a note that is on its notehead: it's the same note, though its own head went
+        // unfound (83's soprano A flat, held beside the alto's G, went down to it: Dec 22 2026).
+        func held(_ i: Int) -> Bool {
+            notes[i].slur.hasSuffix("slurStop") && notes.indices.contains { j in
+                notes[j].tied(to: notes[i]) && notes[j].step == notes[i].step && notes[j].isUpperStaff == notes[i].isUpperStaff
+                    && notes[j].start + notes[j].duration == notes[i].start && seen[j].map { $0.steps.contains($0.written) } == true
+            }
+        }
         for chord in chords.values {
             // A notehead right where the reader put the note: nothing to do.
-            let free = chord.filter { !seen[$0]!.steps.contains(seen[$0]!.written) }
+            let free = chord.filter { !seen[$0]!.steps.contains(seen[$0]!.written) && !held($0) }
                 .sorted { seen[$0]!.written > seen[$1]!.written }
             guard !free.isEmpty, free.count <= 4 else { continue }
             // The chord's noteheads, wherever across from it the reader put each of its notes
@@ -311,6 +319,89 @@ struct ShapeCheck {
                 out[r].x = symbols[p].x
                 out[r].liftOdds = nil
             }
+        }
+        return out
+    }
+
+    /// Two noteheads stacked on one stem going up (or two whole notes, one over the other) on the
+    /// treble half are the soprano and the alto, and the chord homr read there must have both. It
+    /// often gives one note for the two, the alto (127's F4 over D4 at a phrase's end, read D4) or
+    /// one between them (428's A4 over F sharp, read G4), and the melody hummed it (Dec 22 2026).
+    /// The missing one goes in as long as the one read. `notesForMissedHeads` does the same for a
+    /// lone treble note, but homr can also put the tenor's note with the treble's (127's B flat).
+    /// Run on the symbols, before the timing, ahead of `notesForMissedHeads`.
+    func notesForPairs(_ symbols: [StaffSymbol], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> [StaffSymbol] {
+        guard !staff.noteheads.isEmpty, !bassStaff else { return symbols }
+        let tonic = Self.tonic(fifths: fifths), alters = Melody.keyAlters(fifths: fifths)
+        func agrees(_ h: StaffImage.Notehead) -> Bool {
+            degree(h.crop) == ((Self.step(h, bass: false) - tonic) % 7 + 7) % 7
+        }
+        func put(_ s: StaffSymbol, on h: StaffImage.Notehead) -> StaffSymbol {
+            let step = Self.step(h, bass: false)
+            let letter = Array("CDEFGAB")[((step % 7) + 7) % 7]
+            var n = s
+            n.pitch = "\(letter)\(step >= 0 ? step / 7 : (step - 6) / 7)"
+            n.lift = alters[letter].map { $0 < 0 ? "b" : "#" } ?? "N"
+            n.liftOdds = nil
+            if let at = staff.staffPoint(page: h.page) { n.x = Float(at.x); n.y = Float(at.y) }
+            return n
+        }
+        var groups: [[Int]] = []
+        var joining = false
+        for (i, s) in symbols.enumerated() {
+            if s.rhythm == "chord" { joining = true; continue }
+            if joining, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+            joining = false
+        }
+        struct Read { var index: Int, group: Int, step: Int, x: Double }
+        let read: [Read] = groups.enumerated().flatMap { g, group in
+            group.compactMap { i in
+                guard symbols[i].rhythm.hasPrefix("note"), symbols[i].position.hasPrefix("upper"),
+                      let step = Melody.step(pitch: symbols[i].pitch),
+                      let at = staff.pagePoint(x: Double(symbols[i].x), y: Double(symbols[i].y)) else { return nil }
+                return Read(index: i, group: g, step: step, x: at.x)
+            }
+        }
+        var out = symbols
+        var added: [(after: Int, symbol: StaffSymbol)] = [], done = Set<Int>()
+        let treble = staff.noteheads.filter { !$0.lower && (-2...12).contains($0.position) }
+        for top in treble {
+            let column = treble.filter { abs($0.page.x - top.page.x) < 0.4 * top.unit }
+            guard column.count == 2, let low = column.first(where: { $0.position < top.position }),
+                  (2...7).contains(top.position - low.position), top.stem == low.stem,
+                  top.stem == 1 || (top.stem == 0 && top.looksHollow && low.looksHollow) else { continue }
+            let t = Self.step(top, bass: false), l = Self.step(low, bass: false)
+            // The chord read nearest across with a note about there.
+            guard let near = read.filter({ (l - 1...t + 1).contains($0.step) }).min(by: { abs($0.x - top.page.x) < abs($1.x - top.page.x) }),
+                  abs(near.x - top.page.x) < 1.2 * top.unit, !done.contains(near.group) else { continue }
+            let here = read.filter { $0.group == near.group && $0.step >= l - 1 }.sorted { $0.step > $1.step }
+            guard let highest = here.first, highest.step < t else { continue }
+            // Without its shape agreeing, the top head made things worse (1995's, 13 pages of 116).
+            guard agrees(top) else { continue }
+            // Stemless: only where homr read whole notes (436's accidental flat passed for two
+            // heads).
+            guard top.stem == 1 || ["note_1", "note_1."].contains(symbols[highest.index].rhythm) else { continue }
+            // A tie's end above a head passes for another (469's B flat, held over the bar): under
+            // a slur, only the note the chord before had on top (236's F, tied over its C).
+            if symbols[highest.index].slur.hasPrefix("slur") {
+                let before = read.filter { $0.group < near.group }
+                guard let last = before.map(\.group).max(), before.filter({ $0.group == last }).map(\.step).max() == t else { continue }
+            }
+            if here.count >= 2 {
+                // homr's two, both under: a step or two low (`correct` moves the rest).
+                guard here.count == 2 else { continue }
+                out[here[0].index] = put(symbols[here[0].index], on: top)
+                out[here[1].index] = put(symbols[here[1].index], on: low)
+            } else {
+                out[highest.index] = put(symbols[highest.index], on: top)
+                var alto = put(symbols[highest.index], on: low)
+                alto.slur = "_"; alto.articulation = "_"
+                added.append((groups[near.group].last!, alto))
+            }
+            done.insert(near.group)
+        }
+        for a in added.sorted(by: { $0.after > $1.after }) {
+            out.insert(contentsOf: [Self.chordMark(like: a.symbol), a.symbol], at: a.after + 1)
         }
         return out
     }

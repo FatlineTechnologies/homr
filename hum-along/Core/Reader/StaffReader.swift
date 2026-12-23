@@ -755,14 +755,16 @@ extension StaffReader {
                                shapes: ShapeCheck? = nil) -> (symbols: [Int: [StaffSymbol]], key: Int?) {
         var symbols = hymnClefs(staves, symbols: symbols)
         let signature = Melody.commonKey(staves.map { symbols[$0.index]! })
-        let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature) }
+        let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature,
+                                                               shapes: shapeKey(staves, symbols: symbols, shapes: shapes, sure: true)) }
             ?? shapeKey(staves, symbols: symbols, shapes: shapes) ?? signature
         if let shapes, let key {
             for staff in staves {
                 guard let read = symbols[staff.index] else { continue }
                 let bass = Self.bassStaff(staff, read)
-                symbols[staff.index] = shapes.notesForMissedHeads(shapes.notesForRests(Self.withoutHeadlessEnd(read, on: staff), on: staff, bassStaff: bass, fifths: key),
-                                                                  on: staff, bassStaff: bass, fifths: key)
+                var fixed = shapes.notesForRests(Self.withoutHeadlessEnd(read, on: staff), on: staff, bassStaff: bass, fifths: key)
+                fixed = shapes.notesForPairs(fixed, on: staff, bassStaff: bass, fifths: key)
+                symbols[staff.index] = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
             }
         }
         return (symbols, key)
@@ -957,10 +959,13 @@ extension StaffReader {
     /// (`Melody.shapeKey`). On the 148 coded photos: key 142 right this way, 125 by homr's read
     /// alone (Dec 10 2026). Nil on a round-note page or a poor photo: too few heads, or under
     /// `minKeynoteShare` of them agreeing (the 8 wrong letters had 0.27–0.43; 0.45 scored best).
-    static func shapeKey(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], shapes: ShapeCheck?) -> Int? {
+    /// `sure`: only a vote clear enough to overrule the pitch code. On the 173 coded photos the
+    /// shapes named another letter five times: right with 246 and 219 heads agreeing on 0.71 and
+    /// 0.77 (251, 116), wrong with 0.41, 0.41 and 5 heads (Dec 22 2026).
+    static func shapeKey(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], shapes: ShapeCheck?, sure: Bool = false) -> Int? {
         guard let shapes,
               let k = shapes.keynote(staves.map { ($0, bassStaff($0, symbols[$0.index] ?? [])) }),
-              k.heads >= minKeynoteHeads, k.share >= minKeynoteShare else { return nil }
+              k.heads >= (sure ? 60 : minKeynoteHeads), k.share >= (sure ? 0.6 : minKeynoteShare) else { return nil }
         let homr = staves.flatMap { s in (symbols[s.index] ?? []).compactMap { sym in
             sym.rhythm.hasPrefix("keySignature_") ? Int(sym.rhythm.dropFirst("keySignature_".count)) : nil } }
         return Melody.shapeKey(letter: k.letter, reads: homr)

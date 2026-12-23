@@ -281,6 +281,29 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
                 if (std::abs(centres_roi[k].x - (bx + w / 2)) < 0.8 * u && std::abs(centres_roi[k].y - cy) < 0.8 * u) return true;
             return false;
         };
+        // Two hollow heads a third apart on one stem (the half note that ends many a phrase): with
+        // the lines out, the plain ink can leave only the ink where they touch, taken for one head
+        // in the gap between them, or one of the two, and the melody came out as the alto or the
+        // note between (2018, 2024, 2058, Dec 22 2026). Filled in they are two, each with white
+        // shut in: they take that one's place.
+        if (pass == 1 && centres.size() == 2) {
+            auto shut_in = [&](double from, double to) {
+                cv::Rect r(int(bx), int(from), int(w), std::max(1, int(to - from)));
+                cv::Mat mine = labels[1](r) == i;
+                return cv::countNonZero(mine & solid(r) & ~bw(r)) > 0.05 * cv::countNonZero(mine);
+            };
+            int one = -1, near = 0;
+            for (size_t k = 0; k < std::min(found, centres_roi.size()); k++) {
+                double dy = centres_roi[k].y;
+                if (std::abs(centres_roi[k].x - (bx + w / 2)) >= 0.8 * u || dy < by - 0.3 * u || dy > by + h + 0.3 * u) continue;
+                near++, one = int(k);
+            }
+            if (near == 1 && shut_in(by, by + h / 2) && shut_in(by + h / 2, by + h)) {
+                out.erase(out.begin() + one), geo.erase(geo.begin() + one);
+                blobs.erase(blobs.begin() + one), centres_roi.erase(centres_roi.begin() + one);
+                found--;
+            }
+        }
         if (pass == 1 && std::any_of(centres.begin(), centres.end(), known)) continue;
         for (double cy : centres) {
             double x = x0 + bx + w / 2, y = y0 + cy;
