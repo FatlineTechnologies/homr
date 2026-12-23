@@ -20,6 +20,9 @@ enum Melody {
         var bar = 0              // barlines before it on its staff; once the bars are fitted, its bar in `Parts.bars`
         var chord = 0            // which of its staff's chords it was read in
         var rhythmOdds: Float = 1  // as its symbol's
+        // For the sheet music (`ScoreBuilder`); nothing hummed goes by them but the hold.
+        var fermata = false        // printed over it; once the parts are made, on both staffs' chord
+        var page: CGPoint? = nil   // the middle of its notehead on the photo (`StaffReader.parts`)
         /// A tie from this note: homr reads ties as slurs, so a slur to the same pitch.
         func tied(to next: Note) -> Bool {
             slur.hasPrefix("slurStart") && next.slur.hasSuffix("slurStop") && midi != nil && midi == next.midi
@@ -299,7 +302,8 @@ enum Melody {
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
                                     x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch),
                                     unpitched: m == nil && !s.rhythm.hasPrefix("rest"), slur: s.slur,
-                                    bar: bars.count, chord: chord, rhythmOdds: s.rhythmOdds ?? 1))
+                                    bar: bars.count, chord: chord, rhythmOdds: s.rhythmOdds ?? 1,
+                                    fermata: s.articulation.contains("fermata")))
                 }
                 clock.advance(timed)
             }
