@@ -825,10 +825,34 @@ extension StaffReader {
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
         }
+        // For the sheet music: where each note stands on the photo, and the holds.
+        for i in all.indices { all[i].page = staves.first { $0.index == all[i].staff }.flatMap { place(all[i], on: $0) } }
+        fermatas(&all)
         var parts = Melody.parts(all)
         parts.fifths = key
         parts.bars = bars
         return parts
+    }
+
+    /// The middle of a note on the photo: its notehead's (across from it, on its line or space), or where the reader looked.
+    private static func place(_ n: Melody.Note, on staff: StaffImage) -> CGPoint? {
+        guard let at = staff.pagePoint(x: Double(n.x), y: Double(n.y)) else { return nil }
+        guard let step = n.step else { return at }
+        let lower = !n.isUpperStaff
+        let heads = staff.noteheads.filter { $0.lower == (staff.isGrandStaff && lower) && abs($0.page.x - at.x) < 1.5 * $0.unit
+            && ShapeCheck.step($0, bass: lower) == step }
+        return heads.min { abs($0.page.x - at.x) < abs($1.page.x - at.x) }?.page ?? at
+    }
+
+    /// A hold is printed over the upper staff and under the lower one, over one note of the chord: where both staffs have
+    /// it, the whole chord is held, else no note of it (a mark read as one).
+    private static func fermatas(_ notes: inout [Melody.Note]) {
+        var chords: [Rational: [Int]] = [:]
+        for i in notes.indices { chords[notes[i].start, default: []].append(i) }
+        for chord in chords.values {
+            let held = Set(chord.filter { notes[$0].fermata }.map { notes[$0].isUpperStaff }).count == 2
+            for i in chord { notes[i].fermata = held }
+        }
     }
 
     /// Whether `parts` puts the notes on the beat (`BarFitter`). `var` for hymn-check to compare.

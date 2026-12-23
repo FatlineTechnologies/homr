@@ -14,7 +14,15 @@ final class BarFitter {
     struct Change { var system: Int, x: Double, before: Rational, after: Rational }
 
     /// One bar as it is played. `repaired`: its notes' lengths or places were changed to fit.
-    struct Bar: Equatable { var system: Int, start: Rational, length: Rational, repaired: Bool }
+    /// The rest is for the sheet music: `systemEnd` and `doubleBar` are the page's line and barline after it;
+    /// `repeatStart`, `repeatEnd` and `ending` (1 or 2) are filled in by the score's `Repeats`, and `goesOn` marks
+    /// the rest of a bar that a repeat sign cut in two.
+    struct Bar: Equatable {
+        var system: Int, start: Rational, length: Rational, repaired: Bool
+        var systemEnd = false, doubleBar = false, repeatStart = false, repeatEnd = false
+        var ending = 0
+        var goesOn = false
+    }
 
     private final class Ref { var note: Melody.Note; init(_ n: Melody.Note) { note = n } }
 
@@ -361,9 +369,12 @@ final class BarFitter {
                         }
                     }
                 }
+                let mark = m.pieces.last!.mark
                 for (c, cut) in cuts.enumerated() {
+                    let last = c + 1 == cuts.count
                     out.append(Bar(system: m.system, start: Self.rational(start + cut),
-                                   length: Self.rational((c + 1 < cuts.count ? cuts[c + 1] : length) - cut), repaired: fit.cost > 1e-9 || m.stepped))
+                                   length: Self.rational((last ? length : cuts[c + 1]) - cut), repaired: fit.cost > 1e-9 || m.stepped,
+                                   systemEnd: last && i == row.count - 1, doubleBar: last && mark != nil && mark != "barline"))
                 }
                 start += length
             }
