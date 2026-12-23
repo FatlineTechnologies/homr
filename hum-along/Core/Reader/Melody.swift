@@ -96,14 +96,16 @@ enum Melody {
         static let barAccidentals = Spelling(rawValue: 2)
         /// A note with no lift takes the key signature only if the decoder gave the key's
         /// accidental at least `unsureThreshold` (homr's `_` is usually a real natural:
-        /// hymn 618's B naturals come with P(b) = 0.000, its missed flats with 0.2–0.4).
+        /// hymn 618's B naturals come with P(b) = 0.000, its missed flats with 0.2–0.4; on 116
+        /// book photos every printed natural was under 0.005 and 424's missed B flat had 0.08,
+        /// so 0.05, not the 0.2 it was: Dec 22 2026).
         static let keyWhenUnsure = Spelling(rawValue: 4)
         static let all: Spelling = [.keySignature, .barAccidentals]
         /// The best on the answer key (Nov 23 2026): 427 +1 note, 663 +2, 618 unchanged.
         /// Plain `.keySignature` lost 618's B naturals; `.barAccidentals` cost 427 notes.
         static let standard: Spelling = [.keyWhenUnsure]
     }
-    static let unsureThreshold: Float = 0.2
+    static let unsureThreshold: Float = 0.05
 
     /// Semitones the key signature gives each letter: `fifths` < 0 flats (B E A D G C F), > 0 sharps.
     static func keyAlters(fifths: Int) -> [Character: Int] {
@@ -127,8 +129,14 @@ enum Melody {
     /// signature of the code's letter's other key, seven fifths away: the code's flat or sharp
     /// was lost or made up (120, Dec 11 2026: a faint "A♭-4-SOL↓" read as "A" over four flats;
     /// on no other of the 148 coded photos is homr's key signature seven fifths off the code).
-    static func codeFifths(keyName: String, signature: Int?) -> Int? {
+    ///
+    /// `shapes`: the key the shape notes show, given only when they are sure of it
+    /// (`StaffReader.shapeKey(sure:)`). If its keynote is another letter than the code's, the
+    /// code's letter was misread: 251's "D♭-4-DO" as "C-4-DO" (Dec 22 2026), the whole hymn hummed
+    /// in the wrong key with D, E, A and B natural in it.
+    static func codeFifths(keyName: String, signature: Int?, shapes: Int? = nil) -> Int? {
         guard let code = fifths(keyName: keyName) else { return nil }
+        if let shapes, ShapeCheck.tonic(fifths: shapes) != ShapeCheck.tonic(fifths: code) { return shapes }
         if code == 5 && signature == -3 { return -3 }
         if let signature, abs(signature - code) == 7 { return signature }
         return code
