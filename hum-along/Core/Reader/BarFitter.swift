@@ -567,6 +567,8 @@ final class BarFitter {
     private static func asRead(_ columns: [Column], _ changed: [Int: Int] = [:]) -> (fit: Fit, end: Int)? {
         func long(_ i: Item) -> Int { changed[i.id] ?? i.read }
         var at = Array(repeating: 0, count: columns.count), lengths: [Int: Int] = [:], waiting: [Waiting] = []
+        /// Whether the page has a rest where a note ended, if only on the other staff (105: "Thee." and a rest, then the chorus).
+        func rested(_ end: Int, _ c: Int) -> Bool { columns.indices.prefix(c).contains { at[$0] == end && columns[$0].items.allSatisfy(\.rest) } }
         for (c, column) in columns.enumerated() {
             if c > 0 {
                 guard let t = waiting.map({ $0.since + long($0.item) }).filter({ $0 > at[c - 1] }).min() else { return nil }
@@ -576,7 +578,7 @@ final class BarFitter {
             for w in waiting {
                 guard column.follows(w.item.voice) else { still.append(w); continue }
                 let end = w.since + long(w.item)
-                if w.item.leads, end != at[c] { return nil }
+                if w.item.leads, end != at[c], !(end < at[c] && rested(end, c)) { return nil }
                 // Read longer than the note beside it, but both voices of its staff go on here: it ends with that one.
                 if end > at[c], column.both(w.item.voice) { lengths[w.item.id] = at[c] - w.since }
             }
@@ -585,6 +587,7 @@ final class BarFitter {
         }
         guard let end = waiting.map({ $0.since + long($0.item) }).max() else { return nil }
         for w in waiting where w.since + long(w.item) != end {
+            if rested(w.since + long(w.item), columns.count) { continue }
             guard at.contains(w.since + long(w.item)), waiting.contains(where: { $0.item.voice.beside(w.item.voice) && $0.since > w.since }) else { return nil }
         }
         return (Fit(cost: 0, at: at, lengths: lengths), end)

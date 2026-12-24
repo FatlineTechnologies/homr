@@ -762,9 +762,10 @@ extension StaffReader {
             for staff in staves {
                 guard let read = symbols[staff.index] else { continue }
                 let bass = Self.bassStaff(staff, read)
-                var fixed = shapes.notesForRests(Self.withoutHeadlessEnd(read, on: staff), on: staff, bassStaff: bass, fifths: key)
+                var fixed = shapes.notesForRests(Self.withoutHeadlessEnd(Self.joinedHalves(Self.withoutNextPage(read), on: staff), on: staff), on: staff, bassStaff: bass, fifths: key)
                 fixed = shapes.notesForPairs(fixed, on: staff, bassStaff: bass, fifths: key)
-                symbols[staff.index] = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
+                fixed = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
+                symbols[staff.index] = shapes.chordsForMissedColumns(fixed, on: staff, bassStaff: bass, fifths: key)
             }
         }
         return (symbols, key)
@@ -1179,12 +1180,51 @@ extension StaffReader {
         }
     }
 
+    /// A chord homr read in two, some of its bass notes first and then all of it at the same place (87, a held chord
+    /// under a slur), made one again: two chords never stand on one spot.
+    static func joinedHalves(_ symbols: [StaffSymbol], on staff: StaffImage) -> [StaffSymbol] {
+        guard staff.isGrandStaff, let unit = staff.noteheads.first?.unit else { return symbols }
+        var out: [StaffSymbol] = [], before = 0..<0, start = 0, i = 0
+        func lower(_ s: StaffSymbol) -> Bool { s.position.hasPrefix("lower") }
+        func x(_ g: ArraySlice<StaffSymbol>) -> Double? {
+            let v = g.filter { $0.rhythm.hasPrefix("note") }.compactMap { staff.pagePoint(x: Double($0.x), y: Double($0.y)).map { Double($0.x) } }.sorted()
+            return v.isEmpty ? nil : v[v.count / 2]
+        }
+        while i < symbols.count {
+            var j = i + 1
+            while j < symbols.count, symbols[j].rhythm == "chord" || symbols[j - 1].rhythm == "chord" { j += 1 }
+            let group = symbols[i ..< j], notes = group.filter { $0.rhythm.hasPrefix("note") }
+            start = out.count
+            if !before.isEmpty, !notes.isEmpty, notes.contains(where: { !lower($0) }) {
+                let half = out[before].filter { $0.rhythm != "chord" }
+                if half.allSatisfy({ $0.rhythm.hasPrefix("note") && lower($0) }), let a = x(out[before]), let b = x(group), abs(a - b) < unit * 0.35,
+                   half.allSatisfy({ h in notes.contains { $0.pitch == h.pitch } }) {
+                    out.removeSubrange(before); start = out.count  // what it had is in the whole chord
+                }
+            }
+            out += group
+            before = notes.isEmpty ? 0..<0 : start ..< out.count
+            i = j
+        }
+        return out
+    }
+
+    /// A line that ran on into the opposite page (a phone scan of 267): cut before that page's treble clef.
+    static func withoutNextPage(_ symbols: [StaffSymbol]) -> [StaffSymbol] {
+        guard symbols.first(where: { $0.rhythm.hasPrefix("clef") })?.rhythm == "clef_G2",
+              let cut = symbols.indices.first(where: { i in
+                  symbols[i].rhythm == "clef_G2" && symbols[..<i].filter { $0.rhythm.hasPrefix("note") }.count >= 8
+                      && symbols[..<i].last { $0.rhythm != "chord" }.map { $0.rhythm.contains("barline") } == true
+              }) else { return symbols }
+        return Array(symbols[..<cut])
+    }
+
     /// A staff's symbols without a last chord the page reader found no notehead behind: homr
     /// now and then reads the closing barline's ink as a chord (618's first line, Dec 11 2026:
     /// a note with no pitch, an F2 and an F1 on the line's end barline). It made the bass run on
     /// past the melody, so the line's real last chord wasn't the last to be evened
     /// (`evenLineEnds`), and its whole notes, quarters on the page, stood.
-    static func withoutHeadlessEnd(_ symbols: [StaffSymbol], on staff: StaffImage) -> [StaffSymbol] {
+    static func withoutHeadlessEnd(_ symbols: [StaffSymbol], on staff: StaffImage, again: Int = 0) -> [StaffSymbol] {
         guard !staff.noteheads.isEmpty else { return symbols }
         var groups: [[Int]] = []
         var joining = false
@@ -1197,13 +1237,24 @@ extension StaffReader {
         guard noteGroups.count > 1, let last = noteGroups.last,
               !symbols[(last.last! + 1)...].contains(where: { $0.rhythm.hasPrefix("note") || $0.rhythm.hasPrefix("rest") }),
               last.allSatisfy({ symbols[$0].rhythm.hasPrefix("note") }) else { return symbols }
-        let headless = last.allSatisfy { i in
-            guard let at = staff.pagePoint(x: Double(symbols[i].x), y: Double(symbols[i].y)) else { return true }
-            return !staff.noteheads.contains { abs($0.page.x - at.x) < $0.unit }
+        // Alone after a barline, a head must be on or next to one of its notes' lines or spaces, if a
+        // little further off: there is always some ink in the margin (133's second line, a chord past
+        // its double bar).
+        let alone = symbols[noteGroups[noteGroups.count - 2].last! ..< last.first!].contains { $0.rhythm.contains("barline") || $0.rhythm.hasPrefix("repeat") }
+        let bass = bassStaff(staff, symbols)
+        let headed = last.filter { i in
+            guard let at = staff.pagePoint(x: Double(symbols[i].x), y: Double(symbols[i].y)) else { return false }
+            let lower = staff.isGrandStaff && symbols[i].position.hasPrefix("lower")
+            return staff.noteheads.contains { h in
+                guard alone, let step = Melody.step(pitch: symbols[i].pitch) else { return abs(h.page.x - at.x) < h.unit }
+                return abs(h.page.x - at.x) < 2 * h.unit && h.lower == lower && abs(ShapeCheck.step(h, bass: staff.isGrandStaff ? lower : bass) - step) <= 1
+            }
         }
-        guard headless else { return symbols }
-        // The chord, and the chord marks joining it.
-        return symbols.enumerated().filter { i, _ in !(last.first!...last.last!).contains(i) }.map(\.element)
+        // One of several notes read far to the left of the rest may be over another chord's head.
+        guard headed.isEmpty || headed.count * 3 < last.count, !(again > 0 && alone) else { return symbols }
+        // The chord, and the chord marks joining it; then the one before in its bar, if it is no better.
+        let kept = symbols.enumerated().filter { i, _ in !(last.first!...last.last!).contains(i) }.map(\.element)
+        return alone ? kept : withoutHeadlessEnd(kept, on: staff, again: again + 1)
     }
 
     /// One line of music: its notes and when its barlines come, timed from the line's start.
@@ -1349,6 +1400,20 @@ extension StaffReader {
         return 255
     }
 
+    /// Without the words between a treble and a bass staff that the page reader took for a staff
+    /// (424, 422, 454 and 471): homr reads one note there, and the treble was paired with it, so the bass
+    /// staff made a line of its own and all that followed came a line late.
+    static func withoutWords(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], notes: (StaffImage) -> Int?) -> [StaffImage] {
+        let row = staves.sorted { ($0.system, $0.staffInSystem) < ($1.system, $1.staffInSystem) }
+        func bass(_ s: StaffImage) -> Bool { Melody.isBassClef(symbols[s.index] ?? []) }
+        let words = Set(row.indices.dropFirst().dropLast().filter { i in
+            let (above, s, below) = (row[i - 1], row[i], row[i + 1])
+            return !above.isGrandStaff && !s.isGrandStaff && !below.isGrandStaff && (notes(s) ?? 9) <= 1
+                && !bass(above) && bass(below) && (notes(above) ?? 0) >= 8 && (notes(below) ?? 0) >= 8
+        }.map { row[$0].index })
+        return staves.filter { !words.contains($0.index) }
+    }
+
     /// The staves by system, top to bottom. A lone treble staff followed by a lone bass staff is
     /// one system: when the page reader finds no brace or barline joining them (172 with a hand
     /// on the page), each came out a system of its own and the tenor and bass played a line late.
@@ -1358,7 +1423,7 @@ extension StaffReader {
         // kept them apart. (A part resting a whole line has nothing to hum either.)
         func notes(_ s: StaffImage) -> Int? { symbols[s.index].map { $0.filter { $0.rhythm.hasPrefix("note") }.count } }
         let showThrough = Set(throughThePage(staves, notes: notes)).union(faint(staves))
-        let staves = staves.filter { s in !showThrough.contains(s.index) && (notes(s) ?? 1) > 0 }
+        let staves = withoutWords(staves.filter { s in !showThrough.contains(s.index) && (notes(s) ?? 1) > 0 }, symbols: symbols, notes: notes)
         let symbols = hymnClefs(staves, symbols: symbols)
         var systems = Dictionary(grouping: staves, by: \.system).sorted { $0.key < $1.key }
             .map { $0.value.sorted { $0.staffInSystem < $1.staffInSystem } }
