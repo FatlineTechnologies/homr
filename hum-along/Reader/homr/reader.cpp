@@ -498,6 +498,10 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
         image = smooth_screen_pattern(image);
         log << "a photo of a screen: its pixel pattern smoothed\n";
     }
+    // Only where print does show through: a clean page's fine edges read a little worse for it.
+    double through = show_through(image);
+    log << "show-through " << through << (through >= 0.1 ? ", cleared\n" : "\n");
+    if (through >= 0.1) image = clear_show_through(image);
     cv::Mat pre = apply_clahe(image);
     cv::Mat classes = segment(pre, segnet);
     result.classes = classes;
@@ -545,7 +549,7 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
             out.staff_in_system = int(k);
             out.is_grandstaff = staff.is_grandstaff;
             out.lines = staff.grid;
-            for (int y = 0; y <= 256; y += 64) {
+            for (int y = 0; y <= 256; y += 8) {  // fine enough for the step where a grand staff's words are left out
                 std::vector<cv::Point2d> row;
                 for (int x = 0; x <= 1280; x += 64) {
                     cv::Point2d q = ps.to_page({double(x), double(y)});

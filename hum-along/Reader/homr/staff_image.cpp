@@ -315,12 +315,32 @@ double StaffRegions::start_of_closest_staff_below(double y) const {
 PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, const StaffRegions& regions) {
     double u = staff_in.average_unit_size;
     double rx0 = int(staff_in.min_x - 2 * u), rx1 = int(staff_in.max_x + 2 * u);
-    double ry0 = int(std::max(staff_in.min_y - 4 * u, regions.start_of_closest_staff_above(staff_in.min_y)));
-    double ry1 = int(std::min(staff_in.max_y + 4 * u, regions.start_of_closest_staff_below(staff_in.max_y)));
-    if (ry1 - ry0 <= 0 || rx1 - rx0 <= 0) throw std::runtime_error("empty staff region");
-    cv::Size dims = canvas_size(int(ry1 - ry0), int(rx1 - rx0));
+    double above = regions.start_of_closest_staff_above(staff_in.min_y), below = regions.start_of_closest_staff_below(staff_in.max_y);
+    double margin = 4 * u, cut = 0;
+    // Not homr's: the strip is a fixed size, so a grand staff with many verses between its staffs
+    // (or a title above) is drawn small: at 40% under six verses (444, 472), and pages drawn that
+    // small had twice the mistakes. Where it would be, the words in the middle are left out and the
+    // margins counted in its own line spacing (homr's unit takes in the gap). Not everywhere: lines
+    // drawn at a fair size already read a little worse for it.
+    const double kSmall = 700, kMargin = 5.5, kGap = 5;
+    if (staff_in.is_grandstaff && staff_in.grid.front().y.size() == 10) {
+        double tall = std::min(staff_in.max_y + margin, below) - std::max(staff_in.min_y - margin, above);
+        if (tall > 0 && canvas_size(int(tall), int(rx1 - rx0)).width < kSmall) {
+            std::vector<double> gaps, spaces;
+            for (auto& p : staff_in.grid) gaps.push_back(p.y[5] - p.y[4]), spaces.push_back((p.y[4] - p.y[0] + p.y[9] - p.y[5]) / 8);
+            auto mid = [](std::vector<double> v) { std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end()); return v[v.size() / 2]; };
+            double sp = mid(spaces);
+            margin = std::min(margin, kMargin * sp);
+            cut = std::max(0.0, mid(gaps) - 2 * kGap * sp);
+            rx0 = int(staff_in.min_x - std::min(2 * u, 4 * sp)), rx1 = int(staff_in.max_x + std::min(2 * u, 4 * sp));
+        }
+    }
+    double ry0 = int(std::max(staff_in.min_y - margin, above));
+    double ry1 = int(std::min(staff_in.max_y + margin, below));
+    if (ry1 - ry0 - cut <= 0 || rx1 - rx0 <= 0) throw std::runtime_error("empty staff region");
+    cv::Size dims = canvas_size(int(ry1 - ry0 - cut), int(rx1 - rx0));
     if (dims.width <= 0 || dims.height <= 0) throw std::runtime_error("staff region too thin");
-    double scale = dims.height / (ry1 - ry0);
+    double scale = dims.height / (ry1 - ry0 - cut);
     if (int(page.cols * scale) <= 0 || int(page.rows * scale) <= 0) throw std::runtime_error("staff scaled to nothing");
     cv::Mat scaled;
     cv::resize(page, scaled, cv::Size(int(page.cols * scale), int(page.rows * scale)));
@@ -332,10 +352,31 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
     Staff staff = staff_in.transform_coordinates([&](cv::Point2d p) { return cv::Point2d((p.x - top.x) * scale, (p.y - top.y) * scale); });
     auto tform = std::make_shared<PiecewiseAffine>(dewarp_staff_image(img, staff));
     img = tform->warp_image(img);
+    cv::Size warped = img.size();
     img = crop_and_top(img, r2[0], r2[1], r2[2], r2[3], tl2);
     if (img.empty()) throw std::runtime_error("staff cropped to nothing");
     img = remove_black_contours_at_edges_of_image(img, staff.average_unit_size);
     img = clear_past_closing_barline(img, u * scale);
+    // The words' rows, midway between the straightened staffs.
+    int seam = 0, gone = 0;
+    if (cut > 0) {
+        std::vector<double> mids;
+        for (auto& p : staff.grid) {
+            if (p.x < 0 || p.x >= warped.width) continue;
+            mids.push_back((tform->transform_point({p.x, p.y[4]}).y + tform->transform_point({p.x, p.y[5]}).y) / 2 - tl2.y);
+        }
+        if (!mids.empty()) {
+            std::nth_element(mids.begin(), mids.begin() + mids.size() / 2, mids.end());
+            gone = int(cut * scale);
+            seam = int(mids[mids.size() / 2] - gone / 2.0);
+            if (gone < 1 || seam < 1 || seam + gone >= img.rows) gone = 0;
+        }
+        if (gone) {
+            cv::Mat joined;
+            cv::vconcat(img.rowRange(0, seam), img.rowRange(seam + gone, img.rows), joined);
+            img = joined;
+        }
+    }
     cv::Size before = img.size();
     cv::Mat resized;
     cv::resize(img, resized, dims);
@@ -350,6 +391,7 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
         p.y += -yoff;                                                       // undo_crop(0, -offset)
         p.x /= double(dims.width) / before.width;                           // undo_resize(before, content)
         p.y /= double(dims.height) / before.height;
+        if (gone && p.y >= seam) p.y += gone;                               // the words left out
         p += cv::Point2d(tl2.x, tl2.y);                                     // undo_crop2
         p = tform->inverse_transform_point(p);                              // undewarp
         p += cv::Point2d(tl1.x, tl1.y);                                     // undo_crop1

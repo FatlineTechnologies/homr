@@ -73,10 +73,16 @@ struct StaffImage {
     /// `StaffReader.symbols`.
     var roundPixels: [UInt8]? = nil
 
-    /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method; the
-    /// grid bends only gently). Nil off the grid.
+    /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method). Nil off the grid.
     func staffPoint(page: CGPoint) -> CGPoint? {
-        var x = Double(Self.width) / 2, y = Double(Self.height) / 2
+        // From the nearest grid point: the grid steps over a grand staff's words.
+        var x = Double(Self.width) / 2, y = Double(Self.height) / 2, near = Double.infinity
+        for (r, row) in grid.enumerated() {
+            for (c, p) in row.enumerated() {
+                let d = hypot(p.x - page.x, p.y - page.y)
+                if d < near { near = d; x = Double(c * (Self.width - 1)) / Double(max(row.count - 1, 1)); y = Double(r * (Self.height - 1)) / Double(max(grid.count - 1, 1)) }
+            }
+        }
         for _ in 0..<20 {
             guard let p = pagePoint(x: x, y: y), let px = pagePoint(x: x + 1, y: y), let py = pagePoint(x: x, y: y + 1) else { return nil }
             let a = px.x - p.x, b = py.x - p.x, c = px.y - p.y, d = py.y - p.y

@@ -10,6 +10,10 @@ namespace homr {
 cv::Mat autocrop_with_offset(const cv::Mat& bgr, cv::Point& top_left);
 /// Pillow's Image.resize (bicubic, antialiased) to 1920 pixels wide, as homr does.
 cv::Mat resize_image(const cv::Mat& img);
+/// How much of the blank paper print shows through on, from the other side of the leaf (0 to 1).
+double show_through(const cv::Mat& img);
+/// The page with that print turned to paper; its own ink stays.
+cv::Mat clear_show_through(const cv::Mat& img);
 /// Whether a resized page is a photo of a TV or computer screen, taken close enough for its pixels
 /// to show as a ripple of fine lines over the paper (a tester's photos, Dec 14 2026). Measured on the
 /// blank paper: the two screen photos' ripple is 60% in its six strongest frequencies, none of

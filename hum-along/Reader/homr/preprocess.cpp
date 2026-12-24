@@ -225,6 +225,49 @@ cv::Mat resample_vertical(const cv::Mat& in, int out_h) {
 }
 }  // namespace
 
+// Print showing through from the other side of the leaf is lighter than the page's own: on Trevor's
+// songbook never under 0.88 of the paper around it, the page's ink mostly under 0.6 (his idea).
+namespace {
+// Each spot's brightness against the paper's there: the lightest near it, smoothed, so shadows and
+// the gutter count as paper.
+cv::Mat against_paper(const cv::Mat& gray) {
+    cv::Mat level, share;
+    cv::resize(gray, level, cv::Size(std::max(1, gray.cols / 8), std::max(1, gray.rows / 8)), 0, 0, cv::INTER_AREA);
+    cv::morphologyEx(level, level, cv::MORPH_CLOSE, cv::Mat::ones(9, 9, CV_8U));
+    cv::GaussianBlur(level, level, cv::Size(0, 0), 3);
+    cv::resize(level, level, gray.size(), 0, 0, cv::INTER_LINEAR);
+    level = cv::max(level, 1);
+    cv::divide(gray, level, share, 1, CV_32F);
+    return share;
+}
+}  // namespace
+
+double show_through(const cv::Mat& img) {
+    cv::Mat gray, half, ink;
+    cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+    cv::resize(gray, half, cv::Size(std::max(1, gray.cols / 2), std::max(1, gray.rows / 2)), 0, 0, cv::INTER_AREA);
+    cv::Mat share = against_paper(half);
+    cv::erode(share, ink, cv::Mat::ones(9, 9, CV_8U));
+    cv::Mat clear = ink >= 0.7, faint = (share < 0.95) & clear;
+    return cv::countNonZero(faint) / double(std::max(1, cv::countNonZero(clear)));
+}
+
+cv::Mat clear_show_through(const cv::Mat& img) {
+    const float ink = 0.7f, paper = 0.85f;
+    cv::Mat gray;
+    cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+    cv::Mat share = against_paper(gray), out = img.clone();
+    for (int y = 0; y < img.rows; y++)
+        for (int x = 0; x < img.cols; x++) {
+            float r = share.at<float>(y, x);
+            if (r <= ink || r >= 1) continue;
+            float to = r >= paper ? 1 : ink + (1 - ink) * (r - ink) / (paper - ink);
+            cv::Vec3b& p = out.at<cv::Vec3b>(y, x);
+            for (int c = 0; c < 3; c++) p[c] = cv::saturate_cast<uchar>(p[c] * to / r);
+        }
+    return out;
+}
+
 cv::Mat resize_image(const cv::Mat& img) {
     int tw = 1920;
     if (img.cols == tw) return img;
