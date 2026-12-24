@@ -765,7 +765,7 @@ extension StaffReader {
                 var fixed = shapes.notesForRests(Self.withoutHeadlessEnd(Self.joinedHalves(Self.withoutNextPage(read), on: staff), on: staff), on: staff, bassStaff: bass, fifths: key)
                 fixed = shapes.notesForPairs(fixed, on: staff, bassStaff: bass, fifths: key)
                 fixed = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
-                symbols[staff.index] = shapes.chordsForMissedColumns(fixed, on: staff, bassStaff: bass, fifths: key)
+                symbols[staff.index] = shapes.chordsForMissedColumns(ShapeCheck.highNotesUp(fixed, on: staff), on: staff, bassStaff: bass, fifths: key)
             }
         }
         return (symbols, key)

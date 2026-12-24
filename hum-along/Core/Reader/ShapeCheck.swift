@@ -553,6 +553,19 @@ struct ShapeCheck {
         return out
     }
 
+    /// Notes homr gave to a grand staff's lower half though their head stands in the upper one: the melody's high F
+    /// was the tenor's, and the tune had a hole (478 in the second songbook). Only from C5 up, where no tenor goes.
+    static func highNotesUp(_ symbols: [StaffSymbol], on staff: StaffImage) -> [StaffSymbol] {
+        guard staff.isGrandStaff else { return symbols }
+        var out = symbols
+        for (i, s) in symbols.enumerated() where s.rhythm.hasPrefix("note") && s.position.hasPrefix("lower") {
+            guard let step = Melody.step(pitch: s.pitch), step >= 35, let at = staff.pagePoint(x: Double(s.x), y: Double(s.y)),
+                  staff.noteheads.contains(where: { !$0.lower && abs($0.page.x - at.x) < 1.5 * $0.unit && step == Self.step($0, bass: false) }) else { continue }
+            out[i].position = s.position.replacingOccurrences(of: "lower", with: "upper")
+        }
+        return out
+    }
+
     /// Whole chords homr skipped, whose noteheads the page reader found: the held chord at a line's end (294, 422,
     /// 276), or one of two alike beside each other (518's and 468's first two). Each cost its beats, and
     /// all that followed came early. The chords read are laid beside the columns of heads, in order, by where they
@@ -590,6 +603,15 @@ struct ShapeCheck {
         var columns: [[StaffImage.Notehead]] = []
         for h in heads {
             if let first = columns.last?.first, h.page.x - first.page.x < 0.8 * h.unit { columns[columns.count - 1].append(h) } else { columns.append([h]) }
+        }
+        // An eighth's flag taken for a head: past the stem's end, its own stem pointing back (478's "Take").
+        var flagged: Set<Int> = []
+        for (k, c) in columns.enumerated() {
+            columns[k] = c.filter { f in
+                let beside = c.filter { $0.lower == f.lower && $0.stem == -f.stem && f.stem != 0 && ($0.position - f.position) * f.stem >= 4 }
+                return beside.count < 2 || beside.count + 1 < c.filter { $0.lower == f.lower }.count
+            }
+            if columns[k].count < c.count { flagged.insert(k) }
         }
         func x(_ c: [StaffImage.Notehead]) -> Double { c.reduce(0) { $0 + $1.page.x } / Double(c.count) }
         // All four voices, with stems or (whole notes) none of them.
@@ -639,7 +661,8 @@ struct ShapeCheck {
             // Not one that a chord with no heads of its own may stand for.
             if [after - 1, after].contains(where: { chords.indices.contains($0) && paired[$0] == nil && abs(chords[$0].x - at) < 3 * unit }) { continue }
             let lengths = column.compactMap(\.inkLength)
-            guard let ink = lengths.max(by: { a, b in lengths.filter { $0 == a }.count < lengths.filter { $0 == b }.count }), let rhythm = StaffReader.inkRhythms[ink] else { continue }
+            guard let ink = lengths.max(by: { a, b in lengths.filter { $0 == a }.count < lengths.filter { $0 == b }.count }), var rhythm = StaffReader.inkRhythms[ink] else { continue }
+            if flagged.contains(c), rhythm == "note_4" { rhythm = "note_8" }  // its flag was there, as a head
             let floor = after > 0 ? chords[after - 1].from : 0, end = after < chords.count ? chords[after].from : symbols.count
             var place = cuts.first { $0.at > floor && $0.at < end && $0.x > at }?.at ?? end
             while place == symbols.count, place > 0, cuts.contains(where: { $0.at == place - 1 && $0.x > at }) { place -= 1 }
