@@ -553,6 +553,115 @@ struct ShapeCheck {
         return out
     }
 
+    /// Whole chords homr skipped, whose noteheads the page reader found: the held chord at a line's end (294, 422,
+    /// 276), or one of two alike beside each other (518's and 468's first two). Each cost its beats, and
+    /// all that followed came early. The chords read are laid beside the columns of heads, in order, by where they
+    /// stand and by their notes; a column left over, with heads in both halves of a grand staff (two at least on a
+    /// staff of its own) whose shapes agree with their places, goes in with the length its ink has.
+    func chordsForMissedColumns(_ symbols: [StaffSymbol], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> [StaffSymbol] {
+        guard staff.isGrandStaff, !staff.noteheads.isEmpty else { return symbols }
+        let tonic = Self.tonic(fifths: fifths), alters = Melody.keyAlters(fifths: fifths)
+        func low(_ h: StaffImage.Notehead) -> Bool { staff.isGrandStaff ? h.lower : bassStaff }
+        func step(_ h: StaffImage.Notehead) -> Int { Self.step(h, bass: low(h)) }
+        struct Chord { let from: Int, x: Double, steps: Set<Int> }
+        var chords: [Chord] = [], cuts: [(at: Int, x: Double)] = [], group: [Int] = [], joining = false
+        func close() {
+            let notes = group.filter { symbols[$0].rhythm.hasPrefix("note") }
+            let xs = notes.compactMap { staff.pagePoint(x: Double(symbols[$0].x), y: Double(symbols[$0].y)).map { Double($0.x) } }.sorted()
+            if !xs.isEmpty { chords.append(Chord(from: group[0], x: xs[xs.count / 2], steps: Set(notes.compactMap { Melody.step(pitch: symbols[$0].pitch) }))) }
+            group = []
+        }
+        for (i, s) in symbols.enumerated() {
+            if s.rhythm == "chord" { joining = true; continue }
+            if !joining { close() }
+            joining = false
+            if s.rhythm.contains("barline") || s.rhythm.hasPrefix("repeat"), let at = staff.pagePoint(x: Double(s.x), y: Double(s.y)) { cuts.append((i, at.x)) }
+            else { group.append(i) }
+        }
+        close()
+        guard chords.count > 1, let clef = symbols.first(where: { $0.rhythm.hasPrefix("clef") }),
+              let start = staff.pagePoint(x: Double(clef.x), y: Double(clef.y)) else { return symbols }
+
+        // The heads that are surely notes, by the columns they stand in.
+        let heads = staff.noteheads.filter { h in
+            guard (-2...12).contains(h.position), h.page.x > start.x + 2 * h.unit, h.stem != 0 || h.looksHollow, let shape = degree(h.crop) else { return false }
+            return shape == ((step(h) - tonic) % 7 + 7) % 7
+        }.sorted { $0.page.x < $1.page.x }
+        var columns: [[StaffImage.Notehead]] = []
+        for h in heads {
+            if let first = columns.last?.first, h.page.x - first.page.x < 0.8 * h.unit { columns[columns.count - 1].append(h) } else { columns.append([h]) }
+        }
+        func x(_ c: [StaffImage.Notehead]) -> Double { c.reduce(0) { $0 + $1.page.x } / Double(c.count) }
+        // All four voices, with stems or (whole notes) none of them.
+        func whole(_ c: [StaffImage.Notehead]) -> Bool {
+            let lower = c.filter(\.lower).sorted { $0.position < $1.position }, upper = c.filter { !$0.lower }.sorted { $0.position < $1.position }
+            guard lower.count == 2, upper.count == 2, Set(c.map { $0.stem != 0 }).count == 1 else { return false }
+            // The outer voices' stems never point in while the inner ones' point out: the sharps of a key signature do.
+            return [lower, upper].allSatisfy { !($0[0].stem == 1 && $0[1].stem == -1) }
+        }
+        guard !columns.isEmpty, let unit = heads.map(\.unit).sorted().dropFirst(heads.count / 2).first else { return symbols }
+
+        // The chords beside the columns, in order.
+        func pair(_ a: Chord, _ c: [StaffImage.Notehead]) -> Double {
+            let d = abs(a.x - x(c)) / unit
+            guard d < 6 else { return 1e6 }
+            return d * 0.3 + 2 * (1 - Double(c.filter { a.steps.contains(step($0)) }.count) / Double(c.count))
+        }
+        let skipped = 1.6
+        func alone(_ c: [StaffImage.Notehead]) -> Double { whole(c) ? 1.6 : 0.4 }
+        var table = Array(repeating: Array(repeating: 0.0, count: columns.count + 1), count: chords.count + 1)
+        for i in 0 ... chords.count {
+            for j in 0 ... columns.count where i + j > 0 {
+                var best = Double.greatestFiniteMagnitude
+                if i > 0 { best = table[i - 1][j] + skipped }
+                if j > 0 { best = min(best, table[i][j - 1] + alone(columns[j - 1])) }
+                if i > 0, j > 0 { best = min(best, table[i - 1][j - 1] + pair(chords[i - 1], columns[j - 1])) }
+                table[i][j] = best
+            }
+        }
+        var i = chords.count, j = columns.count, missed: [(column: Int, after: Int)] = []  // after: chords before it
+        var paired: [Int: Int] = [:]
+        while i > 0 || j > 0 {
+            if i > 0, j > 0, table[i][j] == table[i - 1][j - 1] + pair(chords[i - 1], columns[j - 1]) { i -= 1; j -= 1; paired[i] = j }
+            else if j > 0, table[i][j] == table[i][j - 1] + alone(columns[j - 1]) { j -= 1; if whole(columns[j]) { missed.append((j, i)) } }
+            else { i -= 1 }
+        }
+        var out = symbols
+        // A chord read far from its own heads is put on them.
+        for (i, j) in paired where whole(columns[j]) && abs(chords[i].x - x(columns[j])) > unit && columns[j].allSatisfy({ chords[i].steps.contains(step($0)) }) {
+            for k in chords[i].from ..< (i + 1 < chords.count ? chords[i + 1].from : symbols.count) where symbols[k].rhythm.hasPrefix("note") {
+                guard let own = columns[j].first(where: { step($0) == Melody.step(pitch: symbols[k].pitch) }), let p = staff.staffPoint(page: own.page) else { continue }
+                out[k].x = Float(p.x); out[k].y = Float(p.y)
+            }
+        }
+        for (c, after) in missed {  // from the back, so the places hold
+            let column = columns[c], at = x(column)
+            // Not one that a chord with no heads of its own may stand for.
+            if [after - 1, after].contains(where: { chords.indices.contains($0) && paired[$0] == nil && abs(chords[$0].x - at) < 3 * unit }) { continue }
+            let lengths = column.compactMap(\.inkLength)
+            guard let ink = lengths.max(by: { a, b in lengths.filter { $0 == a }.count < lengths.filter { $0 == b }.count }), let rhythm = StaffReader.inkRhythms[ink] else { continue }
+            let floor = after > 0 ? chords[after - 1].from : 0, end = after < chords.count ? chords[after].from : symbols.count
+            var place = cuts.first { $0.at > floor && $0.at < end && $0.x > at }?.at ?? end
+            while place == symbols.count, place > 0, cuts.contains(where: { $0.at == place - 1 && $0.x > at }) { place -= 1 }
+            let like = symbols[after < chords.count ? chords[after].from : chords[after - 1].from]
+            var new: [StaffSymbol] = []
+            for h in column.sorted(by: { (low($0) ? 0 : 1, step($0)) > (low($1) ? 0 : 1, step($1)) }) {
+                let letter = Array("CDEFGAB")[((step(h) % 7) + 7) % 7]
+                var n = like
+                n.rhythm = rhythm; n.pitch = "\(letter)\(step(h) >= 0 ? step(h) / 7 : (step(h) - 6) / 7)"
+                n.lift = alters[letter].map { $0 < 0 ? "b" : "#" } ?? "N"
+                n.position = staff.isGrandStaff && h.lower ? "lower" : "upper"
+                n.liftOdds = nil; n.rhythmOdds = 0.3; n.articulation = "_"; n.slur = "_"
+                if let p = staff.staffPoint(page: h.page) { n.x = Float(p.x); n.y = Float(p.y) }
+                if !new.isEmpty { new.append(Self.chordMark(like: n)) }
+                new.append(n)
+            }
+            if ProcessInfo.processInfo.environment["HC_COLUMNS"] != nil { print("  missed chord: staff \(staff.index) x \(Int(at)) \(new.filter { $0.rhythm != "chord" }.map(\.pitch)) \(rhythm)") }
+            out.insert(contentsOf: new, at: place)
+        }
+        return out
+    }
+
     /// homr's "chord" token, joining the symbol after it to the one before.
     private static func chordMark(like s: StaffSymbol) -> StaffSymbol {
         var c = s
