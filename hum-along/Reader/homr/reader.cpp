@@ -498,10 +498,13 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
         image = smooth_screen_pattern(image);
         log << "a photo of a screen: its pixel pattern smoothed\n";
     }
-    // Only where print does show through: a clean page's fine edges read a little worse for it.
-    double through = show_through(image);
-    log << "show-through " << through << (through >= 0.1 ? ", cleared\n" : "\n");
-    if (through >= 0.1) image = clear_show_through(image);
+    // Only where print does show through (a clean page's fine edges read a little worse for it), and
+    // the page's own lines are far darker: on a soft photo they are as pale and went with it. Lines
+    // are 0.55 or darker on the book photos, 0.7 or paler on the photos of a screen it spoiled.
+    double through = show_through(image), lines = through >= 0.1 ? line_shade(image) : 0;
+    bool clear = through >= 0.1 && lines < 0.6;
+    log << "show-through " << through << ", lines " << lines << (clear ? ", cleared\n" : "\n");
+    if (clear) image = clear_show_through(image);
     cv::Mat pre = apply_clahe(image);
     cv::Mat classes = segment(pre, segnet);
     result.classes = classes;

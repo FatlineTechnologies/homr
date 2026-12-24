@@ -86,12 +86,24 @@ data class StaffImage(
     }
 
     /**
-     * The staff-image point of a photo point: `pagePoint` turned round (Newton's method; the
-     * grid bends only gently). Null off the grid.
+     * The staff-image point of a photo point: `pagePoint` turned round (Newton's method).
+     * Null off the grid.
      */
     fun staffPoint(page: Point): Point? {
+        // From the nearest grid point: the grid steps over a grand staff's words. Short of the edge: the slope is measured a pixel on.
         var x = WIDTH / 2.0
         var y = HEIGHT / 2.0
+        var near = Double.POSITIVE_INFINITY
+        for ((r, row) in grid.withIndex()) {
+            for ((c, p) in row.withIndex()) {
+                val d = Math.hypot(p.x - page.x, p.y - page.y)
+                if (d < near) {
+                    near = d
+                    x = minOf((c * WIDTH).toDouble() / maxOf(row.size - 1, 1), WIDTH - 1.0)
+                    y = minOf((r * HEIGHT).toDouble() / maxOf(grid.size - 1, 1), HEIGHT - 1.0)
+                }
+            }
+        }
         for (iteration in 0 until 20) {
             val p = pagePoint(x, y) ?: return null
             val px = pagePoint(x + 1, y) ?: return null

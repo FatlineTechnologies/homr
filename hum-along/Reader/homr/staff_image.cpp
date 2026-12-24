@@ -375,6 +375,9 @@ PreparedStaff prepare_staff_image(const Staff& staff_in, const cv::Mat& page, co
             cv::Mat joined;
             cv::vconcat(img.rowRange(0, seam), img.rowRange(seam + gone, img.rows), joined);
             img = joined;
+        } else {
+            dims = canvas_size(img.rows, img.cols);  // no room to cut: the strip as it is
+            if (dims.width <= 0 || dims.height <= 0) throw std::runtime_error("staff region too thin");
         }
     }
     cv::Size before = img.size();

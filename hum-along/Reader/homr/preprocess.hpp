@@ -12,6 +12,8 @@ cv::Mat autocrop_with_offset(const cv::Mat& bgr, cv::Point& top_left);
 cv::Mat resize_image(const cv::Mat& img);
 /// How much of the blank paper print shows through on, from the other side of the leaf (0 to 1).
 double show_through(const cv::Mat& img);
+/// How light the page's staff lines are against the paper (0 black, 1 paper): the paler quarter's edge.
+double line_shade(const cv::Mat& img);
 /// The page with that print turned to paper; its own ink stays.
 cv::Mat clear_show_through(const cv::Mat& img);
 /// Whether a resized page is a photo of a TV or computer screen, taken close enough for its pixels

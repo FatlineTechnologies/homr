@@ -75,12 +75,12 @@ struct StaffImage {
 
     /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method). Nil off the grid.
     func staffPoint(page: CGPoint) -> CGPoint? {
-        // From the nearest grid point: the grid steps over a grand staff's words.
+        // From the nearest grid point: the grid steps over a grand staff's words. Short of the edge: the slope is measured a pixel on.
         var x = Double(Self.width) / 2, y = Double(Self.height) / 2, near = Double.infinity
         for (r, row) in grid.enumerated() {
             for (c, p) in row.enumerated() {
                 let d = hypot(p.x - page.x, p.y - page.y)
-                if d < near { near = d; x = Double(c * (Self.width - 1)) / Double(max(row.count - 1, 1)); y = Double(r * (Self.height - 1)) / Double(max(grid.count - 1, 1)) }
+                if d < near { near = d; x = min(Double(c * Self.width) / Double(max(row.count - 1, 1)), Double(Self.width - 1)); y = min(Double(r * Self.height) / Double(max(grid.count - 1, 1)), Double(Self.height - 1)) }
             }
         }
         for _ in 0..<20 {

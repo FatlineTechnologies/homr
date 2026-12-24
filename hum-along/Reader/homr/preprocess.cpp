@@ -242,6 +242,25 @@ cv::Mat against_paper(const cv::Mat& gray) {
 }
 }  // namespace
 
+double line_shade(const cv::Mat& img) {
+    const int out = 5;  // px off a line to be on paper again
+    cv::Mat gray;
+    cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
+    cv::Mat share = against_paper(gray), thin = cv::Mat::zeros(share.size(), CV_8U), dark;
+    for (int y = out; y < share.rows - out; y++)
+        for (int x = 0; x < share.cols; x++)
+            if (std::min(share.at<float>(y - out, x), share.at<float>(y + out, x)) - share.at<float>(y, x) > 0.05f) thin.at<uchar>(y, x) = 1;
+    cv::morphologyEx(thin, thin, cv::MORPH_OPEN, cv::Mat::ones(1, 31, CV_8U));  // level, and going on
+    cv::erode(share, dark, cv::Mat::ones(5, 1, CV_8U));
+    std::vector<float> v;
+    for (int y = 0; y < share.rows; y++)
+        for (int x = 0; x < share.cols; x++)
+            if (thin.at<uchar>(y, x) && share.at<float>(y, x) <= dark.at<float>(y, x)) v.push_back(share.at<float>(y, x));
+    if (v.size() < 1000) return 1;
+    std::nth_element(v.begin(), v.begin() + v.size() * 3 / 4, v.end());
+    return v[v.size() * 3 / 4];
+}
+
 double show_through(const cv::Mat& img) {
     cv::Mat gray, half, ink;
     cv::cvtColor(img, gray, cv::COLOR_BGR2GRAY);
