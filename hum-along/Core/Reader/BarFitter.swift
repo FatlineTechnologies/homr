@@ -271,12 +271,12 @@ final class BarFitter {
 
         // Each line's last bar with the next line's first; the hymn's last with its pickup.
         var opening = measures.map { $0[0].whole }, closing = opening
-        // Lines mostly begin alike: the short bar two of them or more agree on is likely the first
-        // one's too, and where all the others begin with a whole bar, so does the first, unless it
-        // is less than half of one.
+        // Lines mostly begin alike: the short bar two of them or more agree on (or the only other
+        // one has: 478's first eighth was read as a quarter) is likely the first one's too,
+        // and where all the others begin with a whole bar, so does the first, unless it is less than half of one.
         var starts: [Int: Int] = [:]
         for m in measures.dropFirst().map({ $0[0] }) where m.natural > 0 && m.natural < m.whole { starts[m.natural, default: 0] += 1 }
-        let alike = starts.filter { $0.value >= 2 }.max { ($0.value, -$0.key) < ($1.value, -$1.key) }?.key
+        let alike = starts.filter { $0.value >= 2 || measures.count == 2 }.max { ($0.value, -$0.key) < ($1.value, -$1.key) }?.key
         let full = measures.count > 2 && measures.dropFirst().allSatisfy { $0[0].natural > 0 && $0[0].natural % $0[0].whole == 0 }
         for k in measures.indices {
             let last = measures[k].last!, after = (k + 1) % measures.count, next = measures[after][0]
