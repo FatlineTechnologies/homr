@@ -73,6 +73,33 @@ struct StaffImage {
     /// `StaffReader.symbols`.
     var roundPixels: [UInt8]? = nil
 
+    /// How crisp the print is: the step between one row and the next at its steepest (98th percentile), over
+    /// the picture's contrast. Clean scans are 0.32 to 0.52; blurred ones that read badly, under 0.25.
+    var sharpness: Double {
+        var steps = [Int](repeating: 0, count: 256), shades = steps
+        for i in pixels.indices {
+            shades[Int(pixels[i])] += 1
+            if i >= Self.width { steps[abs(Int(pixels[i]) - Int(pixels[i - Self.width]))] += 1 }
+        }
+        func percentile(_ counts: [Int], _ p: Double) -> Double {
+            let at = p * Double(counts.reduce(0, +) - 1)
+            var seen = 0
+            for (value, n) in counts.enumerated() { seen += n; if Double(seen) > at { return Double(value) } }
+            return 255
+        }
+        return percentile(steps, 0.98) / max(1, percentile(shades, 0.85) - percentile(shades, 0.02))
+    }
+
+    /// Whether a hymn's photo is too blurred to trust the notes read off it, by its middle line. Of 20
+    /// well-read pages blurred on purpose it catches every one that then read under 70% of its bars right, and
+    /// none of the book scans (Dec 24 2026, PLAN.md). It says nothing of a sharp photo read wrong.
+    static func blurred(_ staffs: [StaffImage]) -> Bool {
+        let all = staffs.map(\.sharpness).sorted()
+        guard !all.isEmpty else { return false }
+        let middle = all.count / 2
+        return (all.count % 2 == 1 ? all[middle] : (all[middle - 1] + all[middle]) / 2) < 0.25
+    }
+
     /// The staff-image point of a photo point: `pagePoint` turned round (Newton's method). Nil off the grid.
     func staffPoint(page: CGPoint) -> CGPoint? {
         // From the nearest grid point: the grid steps over a grand staff's words. Short of the edge: the slope is measured a pixel on.
