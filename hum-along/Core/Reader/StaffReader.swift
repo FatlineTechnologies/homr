@@ -49,7 +49,9 @@ final class StaffReader {
     convenience init(encoder: MLModel, step: MLModel, vocab: Vocabulary) { self.init(encoder: encoder, steps: [step], vocab: vocab) }
 
     /// From compiled models (`.mlmodelc`) and `homr-vocab.json` in one folder, e.g. the app bundle.
-    convenience init(directory: URL, encoderUnits: MLComputeUnits = .cpuAndNeuralEngine,
+    /// Both on the CPU, as the accuracy score reads. The encoder on the Neural Engine took 1.3 s a staff on the iPhone 11 Pro Max
+    /// against 0.1 s on its CPU, and saved only 0.03 s on a 13 Pro Max (Dec 25 2026).
+    convenience init(directory: URL, encoderUnits: MLComputeUnits = .cpuOnly,
                      decoderUnits: MLComputeUnits = .cpuOnly, lanes: Int = 1) throws {
         func load(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
             let config = MLModelConfiguration()
