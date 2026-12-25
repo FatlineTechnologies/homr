@@ -18,7 +18,7 @@ The rest of this repository is homr as its authors publish it, unchanged except 
 | `scripts` | gets homr's networks and converts them to Core ML | Python, shell |
 
 The folders keep the paths they have in the app, so the app's own code, which only calls this, is missing and the folder does not
-build as an app by itself.
+build as an app by itself. The note-shape classifier's trained values (`shapes.json`), our own work, are not here either.
 
 ## What we changed, November 2026 onward
 
