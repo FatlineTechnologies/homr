@@ -6,6 +6,7 @@
 #include "systems.hpp"
 #include <opencv2/imgproc.hpp>
 #include <array>
+#include <chrono>
 #include <sstream>
 
 namespace homr {
@@ -489,7 +490,13 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
 
 PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     PageResult result;
-    std::ostringstream log;
+    std::ostringstream log, laps;
+    auto last = std::chrono::steady_clock::now();
+    auto lap = [&](const char* what) {
+        auto now = std::chrono::steady_clock::now();
+        laps << what << " " << std::chrono::duration<double>(now - last).count() << " s, ";
+        last = now;
+    };
     cv::Point crop_tl;
     cv::Mat image = autocrop_with_offset(input, crop_tl);
     cv::Size cropped = image.size();
@@ -506,7 +513,9 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     log << "show-through " << through << ", lines " << lines << (clear ? ", cleared\n" : "\n");
     if (clear) image = clear_show_through(image);
     cv::Mat pre = apply_clahe(image);
+    lap("prepared");
     cv::Mat classes = segment(pre, segnet);
+    lap("segnet");
     result.classes = classes;
     result.preprocessed = pre;
     Predictions p = filter_predictions(predictions_from_classes(pre, classes));
@@ -530,6 +539,7 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
     }
     log << "\n";
 
+    lap("staffs");
     StaffRegions regions(rows);
     double sx = double(pre.cols) / cropped.width, sy = double(pre.rows) / cropped.height;
 
@@ -576,7 +586,8 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
                 << " noteheads\n";
             result.staffs.push_back(std::move(out));
         }
-    result.log = log.str();
+    lap("heads and strips");
+    result.log = log.str() + "page time: " + laps.str();
     return result;
 }
 
