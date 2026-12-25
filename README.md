@@ -1,3 +1,6 @@
+> This is a fork of [liebharc/homr](https://github.com/liebharc/homr) holding the changed copy of homr used in the Hum Along app: see
+> [`hum-along/`](hum-along/README.md). For homr itself, go to the original.
+
 # homr
 
 homr is an Optical Music Recognition (OMR) software designed to transform camera pictures or PDFs of sheet music into
