@@ -25,24 +25,40 @@ final class StaffReader {
     static let width = 1280, height = 256
     static let cacheCount = 32
 
-    let encoder: MLModel, step: MLModel
+    let encoder: MLModel
     let vocab: Vocabulary
-    private lazy var state: MLState = step.makeState()
-
-    /// `encoder`: encoder-kv. `step`: decoder-step.
-    init(encoder: MLModel, step: MLModel, vocab: Vocabulary) {
-        self.encoder = encoder; self.step = step; self.vocab = vocab
+    /// The decoder, once for each staff that can be read at the same time, each with its own state.
+    private final class Lane {
+        let step: MLModel
+        lazy var state: MLState = step.makeState()
+        init(_ step: MLModel) { self.step = step }
     }
+    private var idle: [Lane]
+    private let free: DispatchSemaphore, lock = NSLock()
+    /// How many staffs can be read at the same time.
+    let lanes: Int
+    /// Times each step, when set.
+    var laps: Laps?
+
+    /// `encoder`: encoder-kv. `steps`: decoder-step, loaded once for each staff to read at the same time.
+    init(encoder: MLModel, steps: [MLModel], vocab: Vocabulary) {
+        self.encoder = encoder; self.vocab = vocab
+        idle = steps.map(Lane.init); lanes = steps.count
+        free = DispatchSemaphore(value: steps.count)
+    }
+    convenience init(encoder: MLModel, step: MLModel, vocab: Vocabulary) { self.init(encoder: encoder, steps: [step], vocab: vocab) }
 
     /// From compiled models (`.mlmodelc`) and `homr-vocab.json` in one folder, e.g. the app bundle.
-    convenience init(directory: URL, encoderUnits: MLComputeUnits = .cpuAndNeuralEngine,
-                     decoderUnits: MLComputeUnits = .cpuOnly) throws {
+    /// Both on the CPU, as the accuracy score reads. The encoder on the Neural Engine took 1.3 s a staff on the iPhone 11 Pro Max
+    /// against 0.1 s on its CPU, and saved only 0.03 s on a 13 Pro Max (Dec 25 2026).
+    convenience init(directory: URL, encoderUnits: MLComputeUnits = .cpuOnly,
+                     decoderUnits: MLComputeUnits = .cpuOnly, lanes: Int = 1) throws {
         func load(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
             let config = MLModelConfiguration()
             config.computeUnits = units
             return try MLModel(contentsOf: directory.appendingPathComponent("\(name).mlmodelc"), configuration: config)
         }
-        try self.init(encoder: load("encoder-kv", encoderUnits), step: load("decoder-step", decoderUnits),
+        try self.init(encoder: load("encoder-kv", encoderUnits), steps: (0..<max(lanes, 1)).map { _ in try load("decoder-step", decoderUnits) },
                       vocab: Vocabulary(contentsOf: directory.appendingPathComponent("homr-vocab.json")))
     }
 
@@ -55,13 +71,20 @@ final class StaffReader {
         input.withUnsafeMutableBufferPointer(ofType: Float16.self) { p, _ in
             for i in 0..<pixels.count { p[i] = Float16((Float(pixels[i]) / 255 - 0.7931) / 0.1738) }
         }
+        let begun = Date()
         let encoded = try encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: ["input": input]))
+        let ready = Date()
+        laps?.add("staff seen", ready.timeIntervalSince(begun))
+
+        free.wait()
+        let lane = lock.withLock { idle.removeLast() }
+        defer { lock.withLock { idle.append(lane) }; free.signal() }
 
         // The staff's cross-attention keys and values go into the step model's state. One state
-        // for the reader's lifetime: making a second one for the same model crashes Core ML on
+        // for each loaded model's lifetime: making a second one for the same model crashes Core ML on
         // the CPU (macOS 26). Reusing it is safe: this overwrites every cross-attention cache,
         // each step writes its own self-attention slot, and the mask hides the slots after it.
-        let state = self.state
+        let state = lane.state
         for j in 0..<Self.cacheCount where j % 4 >= 2 {
             guard let src = encoded.featureValue(for: "cache_out\(j)")?.multiArrayValue else { throw ReaderError.missing("cache_out\(j)") }
             state.withMultiArray(for: "cache\(j)") { dst in copyCache(src, into: dst) }
@@ -72,12 +95,13 @@ final class StaffReader {
         for pos in 0..<vocab.max_seq_len {
             var input = try tokens.features()
             input["pos"] = try int32Array([1], Int32(pos))
-            let out = try step.prediction(from: MLDictionaryFeatureProvider(dictionary: input), using: state)
+            let out = try lane.step.prediction(from: MLDictionaryFeatureProvider(dictionary: input), using: state)
             let (symbol, next) = try decode(out)
             if next.rhythm == vocab.eos { break }
             symbols.append(symbol)
             tokens = next
         }
+        laps?.add("symbols read", Date().timeIntervalSince(ready), times: symbols.count + 1)
         return symbols
     }
 
@@ -134,20 +158,40 @@ extension StaffReader {
     /// agrees better with its noteheads as printed (`ShapeCheck.agreement`). A staff whose printed
     /// reading already agrees isn't read again, and a first note is never given up for a worse or
     /// a later one (92's first chord, read as the bass's). `read`: a staff's symbols, printed or round.
-    static func symbols(_ staves: [StaffImage], shapes: ShapeCheck?,
-                        read: (StaffImage, _ round: Bool) throws -> [StaffSymbol]) rethrows -> [Int: [StaffSymbol]] {
+    /// `lanes`: how many staffs `read` can take at the same time, each on a thread of its own. No staff's reading depends on
+    /// another's, so it only saves time.
+    static func symbols(_ staves: [StaffImage], shapes: ShapeCheck?, lanes: Int = 1,
+                        read: (StaffImage, _ round: Bool) throws -> [StaffSymbol]) throws -> [Int: [StaffSymbol]] {
         var out: [Int: [StaffSymbol]] = [:]
-        for s in staves { out[s.index] = try read(s, false) }
+        for (s, r) in zip(staves, try sideBySide(staves, lanes: lanes) { try read($0, false) }) { out[s.index] = r }
         guard let shapes, let k = shapes.keynote(staves.map { ($0, bassStaff($0, out[$0.index]!)) }),
               k.heads >= minKeynoteHeads, k.share >= minKeynoteShare else { return out }
-        for s in staves where s.roundPixels != nil && !bassStaff(s, out[s.index]!) {
-            guard let printed = shapes.agreement(out[s.index]!, on: s, keynote: k.letter), printed.share < agrees else { continue }
-            let round = try read(s, true)
+        let doubted = staves.compactMap { s -> (staff: StaffImage, printed: (share: Double, first: Int, begins: Double))? in
+            guard s.roundPixels != nil, !bassStaff(s, out[s.index]!),
+                  let printed = shapes.agreement(out[s.index]!, on: s, keynote: k.letter), printed.share < agrees else { return nil }
+            return (s, printed)
+        }
+        for ((s, printed), round) in zip(doubted, try sideBySide(doubted, lanes: lanes) { try read($0.staff, true) }) {
             if let a = shapes.agreement(round, on: s, keynote: k.letter), a.share > max(printed.share + roundMargin, roundLeast),
                a.first >= printed.first, a.begins < printed.begins + 2 { out[s.index] = round }
         }
         return out
     }
+
+    /// `work` done on each of `items`, up to `lanes` at a time; the results in the items' order. The first error is thrown.
+    private static func sideBySide<A, B>(_ items: [A], lanes: Int, _ work: (A) throws -> B) throws -> [B] {
+        guard lanes > 1, items.count > 1 else { return try items.map(work) }
+        var done = [Swift.Result<B, Error>?](repeating: nil, count: items.count), next = 0
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: min(lanes, items.count)) { _ in
+            while let i = lock.withLock({ () -> Int? in defer { next += 1 }; return next < items.count ? next : nil }) {
+                let result = Swift.Result { try autoreleasepool { try work(items[i]) } }
+                lock.withLock { done[i] = result }
+            }
+        }
+        return try done.map { try $0!.get() }
+    }
+
     /// Read again under `agrees`; the round reading taken if it's `roundMargin` better and at least
     /// `roundLeast`. Of 0.8 to 0.97, 0.02 to 0.12 and 0.6 to 0.8, these did best on the book photos
     /// and the test sheets together (Dec 22 2026). `var` for hymn-check to try others.
@@ -745,7 +789,7 @@ extension StaffReader {
     /// `shapes`: the shape check, which moves notes the reader put a step or two off their
     /// noteheads (needs the key, and the noteheads the page reader found).
     func readHymn(_ staves: [StaffImage], keyName: String? = nil, shapes: ShapeCheck? = nil) throws -> Melody.Parts {
-        let symbols = try Self.symbols(staves, shapes: shapes) { try read($0, round: $1) }
+        let symbols = try Self.symbols(staves, shapes: shapes, lanes: lanes) { try read($0, round: $1) }
         return Self.parts(staves, symbols: symbols, keyName: keyName, shapes: shapes)
     }
 
