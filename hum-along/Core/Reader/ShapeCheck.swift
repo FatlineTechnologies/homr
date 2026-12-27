@@ -115,6 +115,30 @@ struct ShapeCheck {
         return (best, Double(votes[best]) / Double(total), total)
     }
 
+    /// The staffs with each hollow head that has another place (`Notehead.other`) put there, where its
+    /// shape agrees with that place in the key and not with the one it has: held notes read a step off
+    /// (542's and 465's LA square over the alto's flag, Dec 27 2026).
+    func settled(_ staves: [StaffImage], fifths: Int) -> [StaffImage] {
+        let tonic = Self.tonic(fifths: fifths)
+        return staves.map { staff in
+            guard staff.noteheads.contains(where: { $0.other != 0 }) else { return staff }
+            let bass = !staff.isGrandStaff && staff.staffInSystem > 0
+            var staff = staff
+            for i in staff.noteheads.indices where staff.noteheads[i].other != 0 {
+                let head = staff.noteheads[i]
+                var moved = head
+                moved.position += head.other
+                moved.crop = head.otherCrop
+                moved.page.y -= Double(head.other) * head.unit / 2
+                func agrees(_ h: StaffImage.Notehead) -> Bool {
+                    degree(h.crop) == ((Self.step(h, bass: h.lower || bass) - tonic) % 7 + 7) % 7
+                }
+                if !agrees(head), agrees(moved) { staff.noteheads[i] = moved }
+            }
+            return staff
+        }
+    }
+
     /// The tonic's letter (C D E F G A B = 0–6) of a major key with this many fifths.
     static func tonic(fifths: Int) -> Int { ((fifths * 4) % 7 + 7) % 7 }
 
@@ -213,7 +237,14 @@ struct ShapeCheck {
         }
         for chord in chords.values {
             // A notehead right where the reader put the note: nothing to do.
-            let free = chord.filter { !seen[$0]!.steps.contains(seen[$0]!.written) && !held($0) }
+            // But of two notes read on one step with a single head there, one belongs to a head beside
+            // it (470's F and E side by side, both read E: Dec 27 2026).
+            let doubled = chord.first { i in
+                let w = seen[i]!.written
+                return !held(i) && chord.contains { $0 != i && seen[$0]!.written == w } && seen[i]!.steps.filter { $0 == w }.count == 1
+                    && seen[i]!.steps.indices.contains { k in seen[i]!.steps[k] == w + 1 && agrees(i, k) }
+            }
+            let free = chord.filter { $0 == doubled || !seen[$0]!.steps.contains(seen[$0]!.written) && !held($0) }
                 .sorted { seen[$0]!.written > seen[$1]!.written }
             guard !free.isEmpty, free.count <= 4 else { continue }
             // The chord's noteheads, wherever across from it the reader put each of its notes
@@ -319,6 +350,40 @@ struct ShapeCheck {
                 out[r].x = symbols[p].x
                 out[r].liftOdds = nil
             }
+        }
+        return out
+    }
+
+    /// The tenor's note read into the treble an octave up, over the one note printed there (81's held F,
+    /// sung as an A for six beats: Dec 27 2026): it takes the printed note, the soprano's and the alto's.
+    func withoutTenorsCopy(_ symbols: [StaffSymbol], on staff: StaffImage, fifths: Int) -> [StaffSymbol] {
+        guard staff.isGrandStaff, !staff.noteheads.isEmpty else { return symbols }
+        let tonic = Self.tonic(fifths: fifths)
+        var out = symbols, groups: [[Int]] = [], joining = false
+        for (i, s) in symbols.enumerated() {
+            if s.rhythm == "chord" { joining = true; continue }
+            if joining, !groups.isEmpty { groups[groups.count - 1].append(i) } else { groups.append([i]) }
+            joining = false
+        }
+        for group in groups {
+            let notes = group.filter { symbols[$0].rhythm.hasPrefix("note") }
+            let step = { (i: Int) in Melody.step(pitch: symbols[i].pitch) }
+            let upper = notes.filter { symbols[$0].position.hasPrefix("upper") }
+            guard upper.count == 2, let a = step(upper[0]), let b = step(upper[1]),
+                  abs(a - b) >= 2 else { continue }  // (two a step apart stand side by side, and one head may be missed)
+            let (top, low) = a > b ? (upper[0], upper[1]) : (upper[1], upper[0])
+            guard notes.contains(where: { symbols[$0].position.hasPrefix("lower") && step($0) == max(a, b) - 7 }),
+                  let at = staff.pagePoint(x: Double(symbols[low].x), y: Double(symbols[low].y)) else { continue }
+            // (A slur under the note passes for a head too, but its shape doesn't agree with its place.)
+            let here = staff.noteheads.filter { h in
+                let s = Self.step(h, bass: false)
+                return !h.lower && (-2...12).contains(h.position) && abs(h.page.x - at.x) < Self.reach * h.unit
+                    && (abs(s - max(a, b)) < 2 || degree(h.crop) == ((s - tonic) % 7 + 7) % 7)
+            }
+            guard !here.isEmpty, here.allSatisfy({ Self.step($0, bass: false) == min(a, b) }) else { continue }
+            out[top].pitch = symbols[low].pitch
+            out[top].lift = symbols[low].lift
+            out[top].liftOdds = symbols[low].liftOdds
         }
         return out
     }
@@ -471,7 +536,10 @@ struct ShapeCheck {
             var rhythm = s.rhythm
             if ownStem, let ink = head.inkLength, let read = Melody.duration(of: rhythm), ink > read,
                let r = StaffReader.inkRhythms[ink] { rhythm = r }
-            return note(head, like: s, rhythm: rhythm, position: "upper")
+            var n = note(head, like: s, rhythm: rhythm, position: "upper")
+            // Over a tied note the soprano is held too, if the next one is the same (236's last F).
+            n.slur = s.slur
+            return n
         }
 
         // The soprano over a lone treble note, on its stem (within 0.7 of a space across), a
@@ -482,8 +550,14 @@ struct ShapeCheck {
                   let at = staff.pagePoint(x: Double(symbols[i].x), y: Double(symbols[i].y)) else { continue }
             // The note's own head (homr's place can be a space off: 250's E4), then the heads on
             // its stem.
-            guard let own = staff.noteheads.filter({ !$0.lower && Self.step($0, bass: false) == s0 && abs($0.page.x - at.x) < Self.reach * $0.unit })
-                .min(by: { abs($0.page.x - at.x) < abs($1.page.x - at.x) }) else {
+            func head(near x: Double) -> StaffImage.Notehead? {
+                staff.noteheads.filter { !$0.lower && Self.step($0, bass: false) == s0 && abs($0.page.x - x) < Self.reach * $0.unit }
+                    .min { abs($0.page.x - x) < abs($1.page.x - x) }
+            }
+            // Or across from the chord's lower notes, where homr put this one far off (465's E under an A).
+            let below = group.filter { isNote($0) && !upper($0) }
+                .compactMap { staff.pagePoint(x: Double(symbols[$0].x), y: Double(symbols[$0].y))?.x }.max()
+            guard let own = head(near: at.x) ?? below.flatMap({ head(near: $0) }), abs(own.page.x - at.x) < 2 * own.unit else {
                 if let (head, ownStem) = sopranoOverMisplaced(at: at, step: s0) {
                     added.append((group.last!, soprano(head, over: symbols[i], ownStem: ownStem)))
                 }
@@ -602,7 +676,9 @@ struct ShapeCheck {
         }.sorted { $0.page.x < $1.page.x }
         var columns: [[StaffImage.Notehead]] = []
         for h in heads {
-            if let first = columns.last?.first, h.page.x - first.page.x < 0.8 * h.unit { columns[columns.count - 1].append(h) } else { columns.append([h]) }
+            // Two whole notes alike stand side by side: the soprano and the alto on one note (108's G).
+            let twin = h.stem == 0 && columns.last?.contains { $0.stem == 0 && $0.lower == h.lower && $0.position == h.position && h.page.x - $0.page.x < 1.8 * h.unit } == true
+            if let first = columns.last?.first, twin || h.page.x - first.page.x < 0.8 * h.unit { columns[columns.count - 1].append(h) } else { columns.append([h]) }
         }
         // An eighth's flag taken for a head: past the stem's end, its own stem pointing back (478's "Take").
         var flagged: Set<Int> = []

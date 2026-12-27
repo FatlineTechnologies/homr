@@ -803,10 +803,11 @@ extension StaffReader {
                                                                shapes: shapeKey(staves, symbols: symbols, shapes: shapes, sure: true)) }
             ?? shapeKey(staves, symbols: symbols, shapes: shapes) ?? signature
         if let shapes, let key {
-            for staff in staves {
+            for staff in shapes.settled(staves, fifths: key) {
                 guard let read = symbols[staff.index] else { continue }
                 let bass = Self.bassStaff(staff, read)
                 var fixed = shapes.notesForRests(Self.withoutHeadlessEnd(Self.joinedHalves(Self.withoutNextPage(read), on: staff), on: staff), on: staff, bassStaff: bass, fifths: key)
+                fixed = shapes.withoutTenorsCopy(fixed, on: staff, fifths: key)
                 fixed = shapes.notesForPairs(fixed, on: staff, bassStaff: bass, fifths: key)
                 fixed = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
                 symbols[staff.index] = shapes.chordsForMissedColumns(ShapeCheck.highNotesUp(fixed, on: staff), on: staff, bassStaff: bass, fifths: key)
@@ -821,6 +822,8 @@ extension StaffReader {
         let checked = checkedSymbols(staves, symbols: symbols, keyName: keyName, shapes: shapes)
         var symbols = checked.symbols
         let key = checked.key
+        var staves = staves
+        if let shapes, let key { staves = shapes.settled(staves, fifths: key) }
         symbols = fittedBars(staves, symbols: symbols, codeBeats: codeBeats)
         // Again, for the rests a chord split left (`splitChord`).
         if let shapes, let key {

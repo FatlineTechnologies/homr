@@ -35,7 +35,8 @@ final class StaffFinder {
             let grid = stride(from: 0, to: points.count, by: 21).map { Array(points[$0 ..< $0 + 21]) }
             let heads = s.noteheads.map {
                 StaffImage.Notehead(page: $0.page, unit: $0.unit, lower: $0.lower, position: $0.position, crop: [UInt8]($0.crop),
-                                    stem: $0.stem, flags: $0.flags, dotted: $0.dotted)
+                                    stem: $0.stem, flags: $0.flags, dotted: $0.dotted,
+                                    other: $0.other, otherCrop: $0.otherCrop.map { [UInt8]($0) } ?? [])
             }
             return StaffImage(pixels: [UInt8](s.pixels), system: s.system, index: s.index,
                               staffInSystem: s.staffInSystem, isGrandStaff: s.isGrandStaff, grid: grid, noteheads: heads,

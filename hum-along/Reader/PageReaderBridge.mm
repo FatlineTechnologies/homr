@@ -147,6 +147,8 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
                 n->_stem = h.stem;
                 n->_flags = h.flags;
                 n->_dotted = h.dotted;
+                n->_other = h.other;
+                if (h.other) n->_otherCrop = [NSData dataWithBytes:h.other_crop.data() length:h.other_crop.size()];
                 [heads addObject:n];
             }
             r->_noteheads = heads;
