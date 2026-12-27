@@ -14,6 +14,8 @@
     NSInteger _stem;
     NSInteger _flags;
     BOOL _dotted;
+    NSInteger _other;
+    NSData* _otherCrop;
 }
 - (CGPoint)page { return _page; }
 - (double)unit { return _unit; }
@@ -23,6 +25,8 @@
 - (NSInteger)stem { return _stem; }
 - (NSInteger)flags { return _flags; }
 - (BOOL)dotted { return _dotted; }
+- (NSInteger)other { return _other; }
+- (NSData*)otherCrop { return _otherCrop; }
 @end
 
 @implementation SLReadStaff {
