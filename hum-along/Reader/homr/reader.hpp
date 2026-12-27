@@ -18,6 +18,10 @@ struct StaffNotehead {
     int stem = 0;         // 1: a stem up from its right side, -1: down from its left, 0: none found
     int flags = 0;        // flags or beams at the stem's far end (0 with no stem)
     bool dotted = false;  // a dot just right of it, in its space or the one above
+    // A hollow head whose white says it belongs a step up (1) or down (-1): the picture centred there.
+    // The caller decides, by its shape (ShapeCheck.settled).
+    int other = 0;
+    std::vector<uint8_t> other_crop;
 };
 
 struct ReadStaff {
