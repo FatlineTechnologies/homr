@@ -22,6 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger stem;
 @property(nonatomic, readonly) NSInteger flags;
 @property(nonatomic, readonly) BOOL dotted;
+/// A step up (1) or down (-1) it may belong instead, with its picture there; 0 and nil if none.
+@property(nonatomic, readonly) NSInteger other;
+@property(nonatomic, readonly, nullable) NSData* otherCrop;
 @end
 
 @interface SLReadStaff : NSObject

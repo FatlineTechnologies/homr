@@ -14,6 +14,8 @@
     NSInteger _stem;
     NSInteger _flags;
     BOOL _dotted;
+    NSInteger _other;
+    NSData* _otherCrop;
 }
 - (CGPoint)page { return _page; }
 - (double)unit { return _unit; }
@@ -23,6 +25,8 @@
 - (NSInteger)stem { return _stem; }
 - (NSInteger)flags { return _flags; }
 - (BOOL)dotted { return _dotted; }
+- (NSInteger)other { return _other; }
+- (NSData*)otherCrop { return _otherCrop; }
 @end
 
 @implementation SLReadStaff {
@@ -147,6 +151,8 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
                 n->_stem = h.stem;
                 n->_flags = h.flags;
                 n->_dotted = h.dotted;
+                n->_other = h.other;
+                if (h.other) n->_otherCrop = [NSData dataWithBytes:h.other_crop.data() length:h.other_crop.size()];
                 [heads addObject:n];
             }
             r->_noteheads = heads;

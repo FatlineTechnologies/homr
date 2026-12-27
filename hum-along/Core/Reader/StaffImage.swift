@@ -39,6 +39,10 @@ struct StaffImage {
         var stem = 0
         var flags = 0
         var dotted = false
+        /// A hollow head whose white says it belongs a step up (1) or down (-1), and its picture
+        /// there: `ShapeCheck.settled` takes it if its shape agrees.
+        var other = 0
+        var otherCrop: [UInt8] = []
 
         /// Its length from the ink, in whole notes: hollow without a stem a whole note, with one
         /// a half; filled with a stem a quarter, halved for each flag or beam; half again with a
