@@ -797,6 +797,7 @@ extension StaffReader {
     /// for missed heads and rests; with the key.
     static func checkedSymbols(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]], keyName: String? = nil,
                                shapes: ShapeCheck? = nil) -> (symbols: [Int: [StaffSymbol]], key: Int?) {
+        let staves = trebleOnTop(staves, symbols: symbols)
         var symbols = hymnClefs(staves, symbols: symbols)
         let signature = Melody.commonKey(staves.map { symbols[$0.index]! })
         let key = keyName.flatMap { Melody.codeFifths(keyName: $0, signature: signature,
@@ -810,6 +811,7 @@ extension StaffReader {
                 fixed = shapes.withoutTenorsCopy(fixed, on: staff, fifths: key)
                 fixed = shapes.notesForPairs(fixed, on: staff, bassStaff: bass, fifths: key)
                 fixed = shapes.notesForMissedHeads(fixed, on: staff, bassStaff: bass, fifths: key)
+                fixed = shapes.notesForEmptyHalves(fixed, on: staff, bassStaff: bass, fifths: key)
                 symbols[staff.index] = shapes.chordsForMissedColumns(ShapeCheck.highNotesUp(fixed, on: staff), on: staff, bassStaff: bass, fifths: key)
             }
         }
@@ -822,7 +824,7 @@ extension StaffReader {
         let checked = checkedSymbols(staves, symbols: symbols, keyName: keyName, shapes: shapes)
         var symbols = checked.symbols
         let key = checked.key
-        var staves = staves
+        var staves = trebleOnTop(staves, symbols: symbols)
         if let shapes, let key { staves = shapes.settled(staves, fifths: key) }
         symbols = fittedBars(staves, symbols: symbols, codeBeats: codeBeats)
         // Again, for the rests a chord split left (`splitChord`).
@@ -872,6 +874,9 @@ extension StaffReader {
                 : line.notes.filter { $0.duration > Rational(0) }
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
+        }
+        if let shapes, key != nil {
+            for staff in staves where !Self.bassStaff(staff, symbols[staff.index] ?? []) { shapes.letGo(&all, on: staff) }
         }
         // For the sheet music: where each note stands on the photo, and the holds.
         for i in all.indices { all[i].page = staves.first { $0.index == all[i].staff }.flatMap { place(all[i], on: $0) } }
@@ -1043,6 +1048,18 @@ extension StaffReader {
         return Melody.shapeKey(letter: k.letter, reads: homr)
     }
     static let minKeynoteHeads = 20, minKeynoteShare = 0.45
+
+    /// No system has a bass staff over a treble one: the upper is words read as a staff, and the lower is the line's
+    /// treble (460's second line, all of it given to the tenor and bass: Dec 27 2026).
+    static func trebleOnTop(_ staves: [StaffImage], symbols: [Int: [StaffSymbol]]) -> [StaffImage] {
+        func clef(_ s: StaffImage) -> String { symbols[s.index]?.first { $0.rhythm.hasPrefix("clef_") }?.rhythm ?? "" }
+        var out = staves
+        for (i, s) in staves.enumerated() where !s.isGrandStaff && s.staffInSystem == 1 && clef(s) == "clef_G2" {
+            let above = staves.first { $0.system == s.system && $0.staffInSystem == 0 && !$0.isGrandStaff }
+            if let above, clef(above).hasPrefix("clef_F") { out[i].staffInSystem = 0 }
+        }
+        return out
+    }
 
     /// A separate bass staff (second in its system, or alone in bass clef, as a crop can leave
     /// it) holds the tenor and bass, never the melody.

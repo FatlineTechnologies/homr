@@ -536,7 +536,9 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
     // hymn's pitch code, so its column is the leftmost one. What else turns up:
     // - scraps under 60% of the column's width (on 544, lines found beside the verse numbers;
     //   on 172, the page's top edge): left in, one paired with the first treble staff and
-    //   pushed the bass staff into a system of its own, a line late;
+    //   pushed the bass staff into a system of its own, a line late. But a treble and a bass
+    //   joined at the column's left edge are a short last line (518's coda, 431, 452, 468: all
+    //   that is printed there was lost);
     // - the facing page's staffs (172's crop takes in part of 173): left in, they interleave
     //   with the hymn's and the parts fall apart;
     // - a hymn staff joined across the gutter to the facing page's (172 on the phone): where
@@ -590,7 +592,9 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
                     if (n.box.box.center.x <= cut->max_x) cut->notes.push_back(n);
                 s = cut;
             }
-            if (s->max_x - s->min_x >= 0.6 * width) kept.push_back(s);
+            double wide = s->max_x - s->min_x;
+            bool last_line = s->is_grandstaff && wide >= 0.25 * width && std::abs(s->min_x - left) < 0.08 * width;
+            if (wide >= 0.6 * width || last_line) kept.push_back(s);
         }
         if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
     }
