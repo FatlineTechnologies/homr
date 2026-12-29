@@ -45,6 +45,8 @@ struct PageResult {
 };
 
 /// `bgr` is the photo (or the crop of it to one hymn), 8-bit BGR.
-PageResult read_page(const cv::Mat& bgr, const SegnetRunner& segnet);
+/// `middle`: where the hymn's title is centred, as a part of the picture's width, where the picture may show the page to its left too;
+/// 0 when that isn't known.
+PageResult read_page(const cv::Mat& bgr, const SegnetRunner& segnet, double middle = 0);
 
 }  // namespace homr
