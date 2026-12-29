@@ -27,9 +27,10 @@ final class StaffFinder {
     }
 
     /// The staffs on `image`, top to bottom, and a log of what was found.
-    func staffs(in image: CGImage) throws -> (staffs: [StaffImage], log: String) {
+    /// `middle`: where the hymn's title is centred (`PageReader.musicMiddle`), as a part of the width.
+    func staffs(in image: CGImage, middle: Double? = nil) throws -> (staffs: [StaffImage], log: String) {
         var log: NSString?
-        let found = try reader.read(image, log: &log)
+        let found = try reader.read(image, middle: middle ?? 0, log: &log)
         let staffs = found.map { s -> StaffImage in
             let points = s.grid.map { $0.cgPointValue }
             let grid = stride(from: 0, to: points.count, by: 21).map { Array(points[$0 ..< $0 + 21]) }

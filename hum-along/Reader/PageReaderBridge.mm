@@ -119,9 +119,9 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
     return self;
 }
 
-- (NSArray<SLReadStaff*>*)readImage:(CGImageRef)image log:(NSString**)log error:(NSError**)error {
+- (NSArray<SLReadStaff*>*)readImage:(CGImageRef)image middle:(double)middle log:(NSString**)log error:(NSError**)error {
     try {
-        homr::PageResult res = homr::read_page(BGRFromCGImage(image), CoreMLRunner(_segnet));
+        homr::PageResult res = homr::read_page(BGRFromCGImage(image), CoreMLRunner(_segnet), middle);
         if (log) *log = [NSString stringWithUTF8String:res.log.c_str()];
         NSMutableArray* out = [NSMutableArray array];
         for (auto& s : res.staffs) {
