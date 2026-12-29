@@ -600,7 +600,7 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
 
 }  // namespace
 
-PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
+PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet, double middle) {
     PageResult result;
     std::ostringstream log, laps;
     auto last = std::chrono::steady_clock::now();
@@ -642,6 +642,7 @@ PageResult read_page(const cv::Mat& input, const SegnetRunner& segnet) {
         for (auto& s : m.staffs)
             log << "\n  " << (s->is_grandstaff ? "grand staff" : "staff") << " x " << int(s->min_x) << "-" << int(s->max_x)
                 << " y " << int(s->min_y) << "-" << int(s->max_y);
+    if (middle > 0) multi = page_under(multi, (middle * input.cols - crop_tl.x) * pre.cols / cropped.width);
     auto rows = hymn_systems(multi);
     log << "\nhymn systems:";
     for (auto& m : rows) {

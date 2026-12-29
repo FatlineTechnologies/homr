@@ -45,8 +45,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface SLPageReader : NSObject
 /// `segnet` is homr's segmentation model (App/Models/segnet.mlpackage).
 - (instancetype)initWithSegnet:(MLModel*)segnet;
-/// Staffs on the photo, top to bottom; `log` gets what was found.
+/// Staffs on the photo, top to bottom; `log` gets what was found. `middle`: where the hymn's title is centred, as a part of the
+/// width, or 0: only the page under it is read.
 - (nullable NSArray<SLReadStaff*>*)readImage:(CGImageRef)image
+                                      middle:(double)middle
                                          log:(NSString* _Nullable* _Nullable)log
                                        error:(NSError**)error;
 @end

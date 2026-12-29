@@ -531,6 +531,69 @@ std::vector<MultiStaff> repair_systems(const std::vector<MultiStaff>& input) {
     return layout ? drop_single_staff_at_end(repaired, *layout) : repaired;
 }
 
+std::vector<MultiStaff> page_under(const std::vector<MultiStaff>& found, double middle) {
+    double widest = 0;
+    for (auto& s : flatten(found)) widest = std::max(widest, s->max_x - s->min_x);
+    std::vector<double> lefts, rights;
+    for (auto& s : flatten(found)) {
+        double wide = s->max_x - s->min_x;
+        if (wide >= widest / 3 && std::abs((s->min_x + s->max_x) / 2 - middle) < 0.12 * wide)
+            lefts.push_back(s->min_x), rights.push_back(s->max_x);
+    }
+    if (lefts.size() < 2) return found;
+    const double left = median(lefts), width = median(rights) - left;
+    if (width <= 0) return found;
+    std::vector<MultiStaff> out;
+    std::vector<StaffPtr> cut;
+    for (auto& ms : found) {
+        std::vector<StaffPtr> kept;
+        for (auto s : ms.staffs) {
+            if (s->max_x < left + 0.1 * width) continue;
+            if (s->min_x < left - 0.1 * width) {
+                std::vector<StaffPoint> grid;
+                for (auto& p : s->grid)
+                    if (p.x >= left - 0.02 * width) grid.push_back(p);
+                if (grid.size() < 2) continue;
+                auto own = std::make_shared<Staff>(grid);
+                own->is_grandstaff = s->is_grandstaff;
+                for (auto& n : s->notes)
+                    if (n.box.box.center.x >= own->min_x) own->notes.push_back(n);
+                s = own;
+                cut.push_back(s);
+            }
+            kept.push_back(s);
+        }
+        if (!kept.empty()) out.emplace_back(kept, ms.connections);
+    }
+    // A short last line whose treble or bass was joined across the gutter was found as two lone staffs: with both halves the same
+    // length again, they are the grand staff `hymn_systems` keeps.
+    for (auto& s : cut) {
+        if (s->is_grandstaff || s->max_x - s->min_x >= 0.6 * width) continue;
+        const auto now = flatten(out);
+        if (std::find(now.begin(), now.end(), s) == now.end()) continue;  // joined already, with the other half
+        for (auto& other : now) {
+            if (other == s || other->is_grandstaff || std::abs(other->min_x - s->min_x) > 0.05 * width ||
+                std::abs(other->max_x - s->max_x) > 0.05 * width) continue;
+            auto upper = s->min_y < other->min_y ? s : other, lower = upper == s ? other : s;
+            auto gap = vertical_gap(*upper, *lower);
+            if (!gap || *gap <= 0 || *gap > 3 * (upper->max_y - upper->min_y)) continue;
+            auto both = std::make_shared<Staff>(upper->merge(*lower));
+            std::vector<MultiStaff> joined;
+            for (auto& ms : out) {
+                std::vector<StaffPtr> kept;
+                for (auto& m : ms.staffs) {
+                    if (m == upper) kept.push_back(both);
+                    else if (m != lower) kept.push_back(m);
+                }
+                if (!kept.empty()) joined.emplace_back(kept, ms.connections);
+            }
+            out = joined;
+            break;
+        }
+    }
+    return out;
+}
+
 std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
     // A hymn's staffs all run (nearly) the width of its column, and the crop starts at the
     // hymn's pitch code, so its column is the leftmost one. What else turns up:
