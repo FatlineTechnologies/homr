@@ -569,7 +569,9 @@ std::vector<MultiStaff> page_under(const std::vector<MultiStaff>& found, double 
     // length again, they are the grand staff `hymn_systems` keeps.
     for (auto& s : cut) {
         if (s->is_grandstaff || s->max_x - s->min_x >= 0.6 * width) continue;
-        for (auto& other : flatten(out)) {
+        const auto now = flatten(out);
+        if (std::find(now.begin(), now.end(), s) == now.end()) continue;  // joined already, with the other half
+        for (auto& other : now) {
             if (other == s || other->is_grandstaff || std::abs(other->min_x - s->min_x) > 0.05 * width ||
                 std::abs(other->max_x - s->max_x) > 0.05 * width) continue;
             auto upper = s->min_y < other->min_y ? s : other, lower = upper == s ? other : s;
