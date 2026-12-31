@@ -626,7 +626,9 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
     bool facing = false;
     for (auto& ms : found)
         for (auto& s : ms.staffs)
-            if (s->max_x - s->min_x >= widest / 3 && s->min_x > right - 0.05 * width) facing = true;
+            // A third of this hymn's own width: a staff joined across the gutter is the widest, and beside it the facing page's
+            // seemed too short to count, so nothing was cut (117).
+            if (s->max_x - s->min_x >= std::min(widest, width) / 3 && s->min_x > right - 0.05 * width) facing = true;
     // ...or where the hymn's staffs clearly end together and one runs on well past them (208:
     // only the facing page's edge is in the picture, too little to count as its staffs).
     int all = 0, ending = 0;
@@ -644,7 +646,7 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
             // The facing page's starts past the column's middle (201's last bass staff starts
             // 12% in, where its lines fade, and is the hymn's).
             if (s->min_x > left + 0.5 * width) continue;
-            if (facing && s->max_x > right + 0.1 * width) {  // runs on across the gutter
+            if (facing && s->max_x > right + 0.06 * width) {  // runs on across the gutter
                 std::vector<StaffPoint> grid;
                 for (auto& p : s->grid)
                     if (p.x <= right + 0.02 * width) grid.push_back(p);
@@ -659,7 +661,12 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
             bool last_line = s->is_grandstaff && wide >= 0.25 * width && std::abs(s->min_x - left) < 0.08 * width;
             if (wide >= 0.6 * width || last_line) kept.push_back(s);
         }
-        if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
+        // Grouped only by a brace beyond the gutter, they aren't one system here: line 2's bass was joined to line 3's treble (117).
+        bool beyond = facing && kept.size() > 1 && !ms.connections.empty() &&
+                      std::all_of(ms.connections.begin(), ms.connections.end(), [&](auto& c) { return c.center().x > right + 0.02 * width; });
+        if (beyond)
+            for (auto& s : kept) staffs.emplace_back(std::vector<StaffPtr>{s}, std::vector<RBox>{});
+        else if (!kept.empty()) staffs.emplace_back(kept, ms.connections);
     }
     // Two staffs found apart that repair_systems joins into a grand staff are left apart: it
     // pairs by the gaps between staffs, and a hymn's lyrics sit between its treble and bass,
