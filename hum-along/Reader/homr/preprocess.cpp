@@ -34,6 +34,8 @@ cv::Vec3f median_chroma(const std::vector<cv::Vec3b>& px) {
 }
 
 const float kMaxChroma = 0.07f;
+/// The shadow in a book's fold is lit by the sky more than by the lamp or the sun: darker than the paper, and bluer.
+const float kMaxShadowChroma = 0.2f;
 
 bool is_paper(const cv::Mat& img, cv::Rect r, cv::Vec3f paper) {
     r &= cv::Rect(0, 0, img.cols, img.rows);
@@ -64,8 +66,11 @@ cv::Mat remove_surroundings(const cv::Mat& crop, const std::vector<cv::Point>& s
             auto s = smooth.at<cv::Vec3b>(y, x);
             auto q = chroma(s);
             float diff = std::abs(q[0] - paper_chroma[0]) + std::abs(q[1] - paper_chroma[1]) + std::abs(q[2] - paper_chroma[2]);
-            bool bright = (s[0] + s[1] + s[2]) / 3.0f > 0.25f * paper_mean;
-            background.at<uchar>(y, x) = beside.at<uchar>(y, x) & uchar(bright) & uchar(diff > kMaxChroma);
+            float mean = (s[0] + s[1] + s[2]) / 3.0f;
+            // Paper in the shadow of the fold is still paper: painted over, the last bar beside it was gone.
+            bool shadow = mean < paper_mean && q[0] > paper_chroma[0] && q[2] < paper_chroma[2];
+            background.at<uchar>(y, x) = beside.at<uchar>(y, x) & uchar(mean > 0.25f * paper_mean)
+                & uchar(diff > (shadow ? kMaxShadowChroma : kMaxChroma));
         }
     cv::dilate(background, background, cv::Mat::ones(5, 5, CV_8U));
     cv::Mat result = crop.clone();
