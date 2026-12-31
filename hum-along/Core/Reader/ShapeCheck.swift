@@ -251,6 +251,13 @@ struct ShapeCheck {
                 }
             }
         }
+        // A natural sign beside the head on `t`: its two corners pass for heads, a step over and under it (117's).
+        func signed(_ i: Int, _ t: Int) -> Bool {
+            guard let head = seen[i]!.here.first(where: { Self.step($0, bass: !notes[i].isUpperStaff || bassStaff) == t && $0.stem != 0 }) else { return false }
+            return [1, -1].allSatisfy { by in staff.noteheads.contains {
+                $0.lower == head.lower && $0.stem == 0 && $0.position == head.position + by && (0.5 ... 2.2).contains((head.page.x - $0.page.x) / head.unit)
+            } }
+        }
         for chord in chords.values {
             // A notehead right where the reader put the note: nothing to do.
             // But of two notes read on one step with a single head there, one belongs to a head beside
@@ -303,8 +310,13 @@ struct ShapeCheck {
             var target: [Int: Int] = [:]
             for (i, p) in zip(free, best ?? []) { target[i] = p }
             for (i, t) in target where t != seen[i]!.written {
+                // Read natural against the key, it saw the sign, and stays natural where the note goes (117's D, read a B).
+                let plain = notes[i].midi == Melody.plain(step: seen[i]!.written)
+                let natural = plain && notes[i].midi != Melody.midi(step: seen[i]!.written, fifths: fifths) && (notes[i].sureNatural || signed(i, t))
+                notes[i].sureNatural = natural
                 notes[i].step = t
-                notes[i].midi = Melody.midi(step: t, fifths: fifths)
+                notes[i].midi = natural ? Melody.plain(step: t) : Melody.midi(step: t, fifths: fifths)
+                if plain { notes[i].unsaid = !natural }
                 moved += 1
             }
         }
@@ -415,6 +427,39 @@ struct ShapeCheck {
         }
         notes = notes.indices.flatMap { (dropped.contains($0) ? [] : [notes[$0]]) + (added[$0].map { [$0] } ?? []) }
         return changed
+    }
+
+    /// The lower voice, on a stem of its own, held while the upper one moves on alone over it: with no rest printed it lasts until
+    /// it moves again (117's D under F and G, read as short as the F, and the alto sang the G). Within a bar.
+    @discardableResult
+    func holdUnder(_ notes: inout [Melody.Note], on staff: StaffImage, bassStaff: Bool) -> Int {
+        var held = 0
+        for upper in [true, false] {
+            let lower = !upper || bassStaff
+            func stem(_ i: Int) -> Int? {  // of its own head; nil: none there, or another head in its column but `beside`'s
+                guard let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { return nil }
+                return staff.noteheads.filter { ($0.lower || bassStaff) == lower && Self.step($0, bass: lower) == notes[i].step
+                    && abs($0.page.x - at.x) < Self.reach * $0.unit }.min { abs($0.page.x - at.x) < abs($1.page.x - at.x) }?.stem
+            }
+            func alone(_ i: Int) -> Bool {
+                guard let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { return false }
+                return staff.noteheads.filter { ($0.lower || bassStaff) == lower && (-4...14).contains($0.position) && $0.stem != 0
+                    && abs($0.page.x - at.x) < $0.unit }.count == 1
+            }
+            let mine = notes.indices.filter { notes[$0].isUpperStaff == upper }
+            let starts = Dictionary(grouping: mine) { notes[$0].start }
+            for (_, pair) in starts where pair.count == 2 {
+                let two = pair.sorted { (notes[$0].step ?? .min) > (notes[$1].step ?? .min) }, top = two[0], low = two[1]
+                guard notes[top].midi != nil, notes[low].midi != nil, notes[top].step != notes[low].step, notes[top].duration == notes[low].duration,
+                      stem(top) == 1, stem(low) == -1 else { continue }
+                while let next = starts[notes[low].start + notes[low].duration], next.count == 1, let n = next.first,
+                      notes[n].midi != nil, notes[n].bar == notes[low].bar, (notes[n].step ?? .min) > (notes[low].step ?? .max), stem(n) == 1, alone(n) {
+                    notes[low].duration = notes[low].duration + notes[n].duration
+                    held += 1
+                }
+            }
+        }
+        return held
     }
 
     /// A rest homr read for a note: on a 387 phone scan the soprano's first note, a half-note

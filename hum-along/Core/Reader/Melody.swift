@@ -20,6 +20,8 @@ enum Melody {
         var bar = 0              // barlines before it on its staff; once the bars are fitted, its bar in `Parts.bars`
         var chord = 0            // which of its staff's chords it was read in
         var rhythmOdds: Float = 1  // as its symbol's
+        var unsaid = false       // homr gave it no accidental: the key's was put in
+        var sureNatural = false  // natural against the key, and surely so (`naturalThreshold`)
         // For the sheet music (`ScoreBuilder`); nothing hummed goes by them but the hold.
         var fermata = false        // printed over it; once the parts are made, on both staffs' chord
         var page: CGPoint? = nil   // the middle of its notehead on the photo (`StaffReader.parts`)
@@ -109,6 +111,29 @@ enum Melody {
         static let standard: Spelling = [.keyWhenUnsure]
     }
     static let unsureThreshold: Float = 0.05
+    /// Below this the natural is surely printed: on 217 book photos the 15 bars where one was had under 0.0097, and the ones
+    /// with none 0.0115 and up (Dec 31 2026).
+    static let naturalThreshold: Float = 0.01
+
+    private static func surelyNatural(_ s: StaffSymbol, _ keyAlter: [Character: Int]) -> Bool {
+        guard let letter = s.pitch.first, let a = keyAlter[letter], let odds = s.liftOdds else { return false }
+        return (odds[a < 0 ? "b" : "#"] ?? 0) < naturalThreshold
+    }
+
+    /// The pitch of a line or space without the key signature.
+    static func plain(step: Int) -> Int { midi(step: step, fifths: 0) }
+
+    /// A printed natural lasts to the barline: a note after it on its line or space, where homr gave no accidental and the key's
+    /// was put in, is natural too (117's second D in the bar). A flat or sharp homr read itself stands.
+    static func carryNaturals(_ notes: inout [Note]) {
+        for i in notes.indices where notes[i].unsaid {
+            guard let step = notes[i].step, notes[i].midi != nil, notes[i].midi != plain(step: step),
+                  let before = notes.filter({ $0.staff == notes[i].staff && $0.bar == notes[i].bar && $0.isUpperStaff == notes[i].isUpperStaff
+                      && !$0.unsaid && $0.step == step && $0.midi != nil && $0.start < notes[i].start }).max(by: { $0.start < $1.start }),
+                  before.sureNatural, before.midi == plain(step: step) else { continue }
+            notes[i].midi = before.midi
+        }
+    }
 
     /// Semitones the key signature gives each letter: `fifths` < 0 flats (B E A D G C F), > 0 sharps.
     static func keyAlters(fifths: Int) -> [Character: Int] {
@@ -298,11 +323,14 @@ enum Melody {
                 for (s, d) in timed {
                     lastIn[s.position, default: []].append(out.count)
                     chordEnds.append(ends)
-                    let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter(s))
+                    let alter = alter(s)
+                    let m = s.rhythm.hasPrefix("rest") ? nil : midi(pitch: s.pitch, lift: s.lift, alter: alter)
                     out.append(Note(midi: m, start: measureStart + clock.time, duration: d, position: s.position,
                                     x: s.x, y: s.y, staff: staff, step: m == nil ? nil : step(pitch: s.pitch),
                                     unpitched: m == nil && !s.rhythm.hasPrefix("rest"), slur: s.slur,
                                     bar: bars.count, chord: chord, rhythmOdds: s.rhythmOdds ?? 1,
+                                    unsaid: liftAlter[s.lift] == nil && alter != nil,
+                                    sureNatural: m != nil && alter == nil && surelyNatural(s, keyAlter),
                                     fermata: s.articulation.contains("fermata")))
                 }
                 clock.advance(timed)
