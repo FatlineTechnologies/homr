@@ -852,6 +852,7 @@ extension StaffReader {
                     shapes.correct(&n, on: staff, bassStaff: bassStaff, fifths: key)
                     if staff.isGrandStaff || bassStaff { shapes.tenorAndBass(&n, on: staff, bassStaff: bassStaff, fifths: key) }
                 }
+                Melody.carryNaturals(&n)
                 notes += n
             }
             lines.append(Line(notes: notes, bars: bars ?? []))
@@ -884,6 +885,14 @@ extension StaffReader {
                 // After the beat is found: an alto put in before it could change which length the fitter believed.
                 var own = all.filter { $0.staff == staff.index }
                 if shapes.alto(&own, on: staff, fifths: key) > 0 { all = all.filter { $0.staff != staff.index } + own }
+            }
+        }
+        if let shapes {
+            for staff in staves {
+                var own = all.filter { $0.staff == staff.index }
+                if shapes.holdUnder(&own, on: staff, bassStaff: Self.bassStaff(staff, symbols[staff.index] ?? [])) > 0 {
+                    all = all.filter { $0.staff != staff.index } + own
+                }
             }
         }
         tieChords(&all)
