@@ -848,7 +848,10 @@ extension StaffReader {
                 if bassStaff {
                     for i in n.indices { n[i].position = n[i].position.replacingOccurrences(of: "upper", with: "lower") }
                 }
-                if let shapes, let key { shapes.correct(&n, on: staff, bassStaff: bassStaff, fifths: key) }
+                if let shapes, let key {
+                    shapes.correct(&n, on: staff, bassStaff: bassStaff, fifths: key)
+                    if staff.isGrandStaff || bassStaff { shapes.tenorAndBass(&n, on: staff, bassStaff: bassStaff, fifths: key) }
+                }
                 notes += n
             }
             lines.append(Line(notes: notes, bars: bars ?? []))
@@ -875,9 +878,15 @@ extension StaffReader {
             offset = notes.map { $0.start + $0.duration }.max() ?? offset
             all += notes
         }
-        if let shapes, key != nil {
-            for staff in staves where !Self.bassStaff(staff, symbols[staff.index] ?? []) { shapes.letGo(&all, on: staff) }
+        if let shapes, let key {
+            for staff in staves where !Self.bassStaff(staff, symbols[staff.index] ?? []) {
+                shapes.letGo(&all, on: staff)
+                // After the beat is found: an alto put in before it could change which length the fitter believed.
+                var own = all.filter { $0.staff == staff.index }
+                if shapes.alto(&own, on: staff, fifths: key) > 0 { all = all.filter { $0.staff != staff.index } + own }
+            }
         }
+        tieChords(&all)
         // For the sheet music: where each note stands on the photo, and the holds.
         for i in all.indices { all[i].page = staves.first { $0.index == all[i].staff }.flatMap { place(all[i], on: $0) } }
         fermatas(&all)
@@ -885,6 +894,24 @@ extension StaffReader {
         parts.fifths = key
         parts.bars = bars
         return parts
+    }
+
+    /// homr marks a tie on one note of a chord, the outer curve's: where the same two notes stand on the staff again as the
+    /// tied one goes on, both are held (117's line ends, where the alto and the bass sang theirs twice).
+    static func tieChords(_ notes: inout [Melody.Note]) {
+        struct Place: Hashable { let staff: Int, upper: Bool, start: Rational }
+        var chords: [Place: [Int]] = [:]
+        for i in notes.indices { chords[Place(staff: notes[i].staff, upper: notes[i].isUpperStaff, start: notes[i].start), default: []].append(i) }
+        for (place, now) in chords where now.count == 2 {
+            let end = notes[now[0]].start + notes[now[0]].duration
+            guard notes[now[1]].start + notes[now[1]].duration == end,
+                  let next = chords[Place(staff: place.staff, upper: place.upper, start: end)], next.count == 2,
+                  let one = now.first(where: { a in next.contains { notes[a].tied(to: notes[$0]) } }),
+                  let other = now.first(where: { $0 != one }), let midi = notes[other].midi, midi != notes[one].midi,
+                  let again = next.first(where: { notes[$0].midi == midi }) else { continue }
+            if !notes[other].slur.hasPrefix("slurStart") { notes[other].slur = notes[other].slur.hasSuffix("slurStop") ? "slurStart_slurStop" : "slurStart" }
+            if !notes[again].slur.hasSuffix("slurStop") { notes[again].slur = notes[again].slur.hasPrefix("slurStart") ? "slurStart_slurStop" : "slurStop" }
+        }
     }
 
     /// The middle of a note on the photo: its notehead's (across from it, on its line or space), or where the reader looked.
@@ -1301,6 +1328,13 @@ extension StaffReader {
         guard noteGroups.count > 1, let last = noteGroups.last,
               !symbols[(last.last! + 1)...].contains(where: { $0.rhythm.hasPrefix("note") || $0.rhythm.hasPrefix("rest") }),
               last.allSatisfy({ symbols[$0].rhythm.hasPrefix("note") }) else { return symbols }
+        // The same chord again, held over from the one before, is no barline's ink: its heads are lost in the fold's shadow (117's
+        // first line; another's third lost both of its tied chords).
+        func pitches(_ g: [Int]) -> [String]? {
+            let own = g.filter { symbols[$0].rhythm.hasPrefix("note") }.map { symbols[$0].pitch }
+            return own.contains { Melody.step(pitch: $0) == nil } ? nil : own.sorted()
+        }
+        if let held = pitches(last), held.count > 1, held == pitches(noteGroups[noteGroups.count - 2]) { return symbols }
         // Alone after a barline, a head must be on or next to one of its notes' lines or spaces, if a
         // little further off: there is always some ink in the margin (133's second line, a chord past
         // its double bar).
