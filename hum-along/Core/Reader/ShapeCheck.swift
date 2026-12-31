@@ -311,6 +311,112 @@ struct ShapeCheck {
         return moved
     }
 
+    /// The tenor and the bass where two noteheads are printed one over the other, each shape agreeing with where it sits: the
+    /// chord read there is those two. homr often gave the bass alone, and the tenor sang along with it (117's A flat over E flat),
+    /// or a note too many on top, the next chord's, and the tenor took that (117's B flat, read E flat, B flat and E flat).
+    /// Run after `correct`. Returns how many notes were added, moved or dropped.
+    @discardableResult
+    func tenorAndBass(_ notes: inout [Melody.Note], on staff: StaffImage, bassStaff: Bool, fifths: Int) -> Int {
+        let tonic = Self.tonic(fifths: fifths)
+        let low = staff.noteheads.filter { ($0.lower || bassStaff) && (-2...14).contains($0.position) }
+        guard !low.isEmpty else { return 0 }
+        let sure = low.filter { degree($0.crop) == ((Self.step($0, bass: true) - tonic) % 7 + 7) % 7 }
+        func page(_ i: Int) -> CGPoint? { staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) }
+        func heads(_ i: Int, _ among: [StaffImage.Notehead]) -> [StaffImage.Notehead] {
+            guard let at = page(i) else { return [] }
+            return among.filter { Self.step($0, bass: true) == notes[i].step && abs($0.page.x - at.x) < Self.reach * $0.unit }
+        }
+        var chords: [Rational: [Int]] = [:]
+        for i in notes.indices where bassStaff || !notes[i].isUpperStaff { chords[notes[i].start, default: []].append(i) }
+        var changed = 0, added: [Int: [Melody.Note]] = [:], dropped = Set<Int>()
+        for chord in chords.values {
+            let pitched = chord.filter { notes[$0].midi != nil && !notes[$0].unpitched }
+            // Where the chord stands: by a note of it that is on a sure head.
+            guard let (anchor, head) = pitched.compactMap({ i in heads(i, sure).first.map { (i, $0) } }).first else { continue }
+            let column = sure.filter { abs($0.page.x - head.page.x) < 0.6 * $0.unit }.sorted { $0.position > $1.position }
+            // Only one of the two found: a third note over it, on no head, is still one too many (117's B flat again).
+            if column.count == 1, column[0].stem != 0, pitched.count == 3 {
+                let three = pitched.sorted { (notes[$0].step ?? 0) > (notes[$1].step ?? 0) }
+                if notes[three[1]].step == Self.step(column[0], bass: true), heads(three[0], low).isEmpty {
+                    dropped.insert(three[0])
+                    changed += 1
+                }
+                continue
+            }
+            guard column.count == 2, column[0].position - column[1].position >= 2 else { continue }
+            // Two on a stem, or a stem each, the tenor's up and the bass's down, or two whole notes: a rest under a lone note, or the
+            // tail of its flag, can pass for a head.
+            let stems = column.map(\.stem)
+            guard stems == [1, 1] || stems == [-1, -1] || stems == [1, -1] || (stems == [0, 0] && column.allSatisfy(\.looksHollow)) else { continue }
+            let printed = column.map { Self.step($0, bass: true) }
+            let missing = printed.filter { s in !pitched.contains { notes[$0].step == s } }
+            // (Any head at all where it was read keeps a note: a shape can be misnamed.)
+            var extra = pitched.filter { !printed.contains(notes[$0].step ?? .min) && heads($0, low).isEmpty }
+            guard pitched.count - extra.count + missing.count == 2 else { continue }
+            for s in missing {
+                let h = column[printed.firstIndex(of: s)!]
+                var n = notes[extra.first ?? anchor]
+                n.step = s
+                n.midi = Melody.midi(step: s, fifths: fifths)
+                if let at = staff.staffPoint(page: h.page) { n.x = Float(at.x); n.y = Float(at.y) }
+                n.slur = "."
+                if extra.isEmpty { added[anchor, default: []].append(n) } else { notes[extra.removeFirst()] = n }
+                changed += 1
+            }
+            dropped.formUnion(extra)
+            changed += extra.count
+        }
+        notes = notes.indices.flatMap { (dropped.contains($0) ? [] : [notes[$0]]) + (added[$0] ?? []) }
+        return changed
+    }
+
+    /// The alto where two noteheads are printed one over the other in the treble, each shape agreeing with where it sits, and the
+    /// melody is on the upper one: it takes the lower one, if what was read for it is on no head at all (117's F under D flat, read
+    /// C) or if nothing was read, and a third note on no head goes. The melody is never touched. Run after `correct`. Returns how many
+    /// notes were moved, added or dropped.
+    @discardableResult
+    func alto(_ notes: inout [Melody.Note], on staff: StaffImage, fifths: Int) -> Int {
+        let tonic = Self.tonic(fifths: fifths)
+        let high = staff.noteheads.filter { !$0.lower && (-4...12).contains($0.position) }
+        let sure = high.filter { degree($0.crop) == ((Self.step($0, bass: false) - tonic) % 7 + 7) % 7 }
+        guard !sure.isEmpty else { return 0 }
+        var chords: [Rational: [Int]] = [:]
+        for i in notes.indices where notes[i].isUpperStaff { chords[notes[i].start, default: []].append(i) }
+        var changed = 0, added: [Int: Melody.Note] = [:], dropped = Set<Int>()
+        for chord in chords.values {
+            let pitched = chord.filter { notes[$0].midi != nil && !notes[$0].unpitched }.sorted { (notes[$0].step ?? 0) > (notes[$1].step ?? 0) }
+            guard (1...3).contains(pitched.count), pitched.count == chord.count, let top = pitched.first,
+                  let at = staff.pagePoint(x: Double(notes[top].x), y: Double(notes[top].y)),
+                  let head = sure.first(where: { Self.step($0, bass: false) == notes[top].step && abs($0.page.x - at.x) < Self.reach * $0.unit }) else { continue }
+            let column = high.filter { abs($0.page.x - head.page.x) < 0.6 * $0.unit }.sorted { $0.position > $1.position }
+            let stems = column.map(\.stem)
+            guard column.count == 2, column.allSatisfy({ c in sure.contains { $0.page == c.page } }), Self.step(column[0], bass: false) == notes[top].step,
+                  column[0].position - column[1].position >= 2, stems == [1, 1] || stems == [-1, -1] || stems == [1, -1] else { continue }
+            let step = Self.step(column[1], bass: false)
+            // Any head at all where it was read keeps a note: a shape can be misnamed.
+            let stray = pitched.dropFirst().filter { i in
+                guard notes[i].step != step, let own = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { return false }
+                return !high.contains { Self.step($0, bass: false) == notes[i].step && abs($0.page.x - own.x) < Self.reach * $0.unit }
+            }
+            if pitched.count == 3 {
+                guard stray.count == 1, pitched.dropFirst().contains(where: { notes[$0].step == step }) else { continue }
+                dropped.formUnion(stray)
+                changed += 1
+                continue
+            }
+            guard stray.count == pitched.count - 1 else { continue }
+            var n = notes[pitched.last!]
+            n.step = step
+            n.midi = Melody.midi(step: step, fifths: fifths)
+            n.slur = "."
+            if let p = staff.staffPoint(page: column[1].page) { n.x = Float(p.x); n.y = Float(p.y) }
+            if pitched.count == 2 { notes[pitched[1]] = n } else { added[top] = n }
+            changed += 1
+        }
+        notes = notes.indices.flatMap { (dropped.contains($0) ? [] : [notes[$0]]) + (added[$0].map { [$0] } ?? []) }
+        return changed
+    }
+
     /// A rest homr read for a note: on a 387 phone scan the soprano's first note, a half-note
     /// MI over the alto's, came out as an eighth rest, and the melody began on the alto's note
     /// (Dec 7 2026). Where a rest shares its chord with a note of the other voice on its staff
@@ -837,7 +943,8 @@ struct ShapeCheck {
             }
             let notes = c.group.filter { symbols[$0].rhythm.hasPrefix("note") }
             if notes.isEmpty {
-                guard !staff.isGrandStaff, printed >= 6, c.group.filter(timed).count == 1, let r = c.group.first(where: timed), here.count == 1, sure(here[0]),
+                // (Not the line's last: a rest by the end barline and the fold, whose ink can pass for a head. 117's, held as a chord.)
+                guard !staff.isGrandStaff, printed >= 6, k < chords.count - 1, c.group.filter(timed).count == 1, let r = c.group.first(where: timed), here.count == 1, sure(here[0]),
                       let ink = here[0].inkLength, let rhythm = StaffReader.inkRhythms[ink] else { continue }
                 out[r] = put(symbols[r], on: here[0], rhythm)
                 continue
