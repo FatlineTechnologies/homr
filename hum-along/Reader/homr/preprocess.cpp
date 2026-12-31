@@ -34,8 +34,9 @@ cv::Vec3f median_chroma(const std::vector<cv::Vec3b>& px) {
 }
 
 const float kMaxChroma = 0.07f;
-/// The shadow in a book's fold is lit by the sky more than by the lamp or the sun: darker than the paper, and bluer.
-const float kMaxShadowChroma = 0.2f;
+/// The shadow in a book's fold is lit by the sky more than by the lamp or the sun: darker than the paper, and a little bluer
+/// (0.12 at most on the page it was seen on).
+const float kMaxShadowChroma = 0.15f;
 
 bool is_paper(const cv::Mat& img, cv::Rect r, cv::Vec3f paper) {
     r &= cv::Rect(0, 0, img.cols, img.rows);
@@ -60,18 +61,29 @@ cv::Mat remove_surroundings(const cv::Mat& crop, const std::vector<cv::Point>& s
     cv::Mat smooth;
     cv::blur(crop, smooth, {7, 7});
     float paper_mean = (paper_color[0] + paper_color[1] + paper_color[2]) / 3;
-    cv::Mat background(crop.size(), CV_8U, cv::Scalar(0));
+    cv::Mat background(crop.size(), CV_8U, cv::Scalar(0)), shade(crop.size(), CV_8U, cv::Scalar(0));
     for (int y = 0; y < crop.rows; y++)
         for (int x = 0; x < crop.cols; x++) {
             auto s = smooth.at<cv::Vec3b>(y, x);
             auto q = chroma(s);
             float diff = std::abs(q[0] - paper_chroma[0]) + std::abs(q[1] - paper_chroma[1]) + std::abs(q[2] - paper_chroma[2]);
             float mean = (s[0] + s[1] + s[2]) / 3.0f;
-            // Paper in the shadow of the fold is still paper: painted over, the last bar beside it was gone.
-            bool shadow = mean < paper_mean && q[0] > paper_chroma[0] && q[2] < paper_chroma[2];
-            background.at<uchar>(y, x) = beside.at<uchar>(y, x) & uchar(mean > 0.25f * paper_mean)
-                & uchar(diff > (shadow ? kMaxShadowChroma : kMaxChroma));
+            uchar other = beside.at<uchar>(y, x) & uchar(mean > 0.25f * paper_mean) & uchar(diff > kMaxChroma);
+            background.at<uchar>(y, x) = other;
+            shade.at<uchar>(y, x) = other & uchar(diff <= kMaxShadowChroma && mean < paper_mean && q[0] > paper_chroma[0] && q[2] < paper_chroma[2]);
         }
+    // A broad shadow right beside the sheet is the page going down into the fold: painted over, the last bar was gone.
+    // The slivers between two pages, and anything further off, are painted as before.
+    int broad = std::max(9, crop.cols / 80), band = crop.cols / 6;
+    cv::Mat fold, near_sheet;
+    cv::morphologyEx(shade, fold, cv::MORPH_CLOSE, cv::Mat::ones(broad, broad, CV_8U));
+    cv::morphologyEx(fold, fold, cv::MORPH_OPEN, cv::Mat::ones(broad, broad, CV_8U));
+    cv::dilate(1 - beside, near_sheet, cv::Mat::ones(1, 2 * band + 1, CV_8U));
+    fold &= near_sheet;
+    background.setTo(0, fold);
+    // And its ragged edge.
+    cv::dilate(fold, fold, cv::Mat::ones(6 * broad + 1, 6 * broad + 1, CV_8U));
+    background.setTo(0, fold & shade);
     cv::dilate(background, background, cv::Mat::ones(5, 5, CV_8U));
     cv::Mat result = crop.clone();
     cv::Vec3b fill{uchar(paper_color[0]), uchar(paper_color[1]), uchar(paper_color[2])};
