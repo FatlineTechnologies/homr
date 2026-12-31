@@ -711,8 +711,10 @@ struct Gutter {
 
 /// Two facing pages in one picture: the right one's staffs start under each other, and a staff that runs on through that line has been
 /// joined across the fold. Its box is then as tall as both pages' curves, so the staff under it was dropped as a duplicate, and what
-/// was left was paired wrongly. Only looked for then: the left page's staffs, treble and bass, no longer come to an even number. When
-/// they do, `hymn_systems` cuts the joined ones back, and the reader sees them as they were found.
+/// was left was paired wrongly. Only looked for when the left page's staffs, treble and bass, no longer come to an even number, or
+/// when so many are joined (three or more, with three or more that do end at the fold) that `hymn_systems` can't tell where the hymn
+/// ends: then a line lost its last bar and another ran on into the facing page. Otherwise `hymn_systems` cuts the joined ones back,
+/// and the reader sees them as they were found.
 std::optional<Gutter> gutter_between_pages(const std::vector<RawStaff>& raw, const std::vector<StaffAnchor>& clef_anchors) {
     if (clef_anchors.empty()) return std::nullopt;
     std::vector<double> units;
@@ -746,8 +748,9 @@ std::optional<Gutter> gutter_between_pages(const std::vector<RawStaff>& raw, con
                 if (s.max_x > x + 5 * unit) crossed++;
                 else if (s.max_x < x + unit) ended++;
             }
-            bool one_missing = left % 2 == 1;
-            if (crossed > 0 && ended >= std::max(crossed, 2) && short_of == 0 && one_missing)
+            bool one_missing = left % 2 == 1 && short_of == 0 && ended >= std::max(crossed, 2);
+            bool many_joined = crossed >= 3 && ended >= 3;
+            if (crossed > 0 && (one_missing || many_joined))
                 best = Gutter{slope, g.at - 1.5 * unit}, most = on;
         }
     return best;
