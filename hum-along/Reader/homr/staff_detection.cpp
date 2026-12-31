@@ -701,10 +701,90 @@ std::optional<double> estimate_unit_size_from_clefs(const std::vector<RBox>& sta
     return median(u);
 }
 
-std::vector<Staff> detect_staff(const cv::Mat& image, const std::vector<RBox>& staff_fragments,
-                                const std::vector<RBox>& clefs_keys, const std::vector<RBox>& likely_bar_or_rests_lines,
-                                const cv::Mat& symbols) {
-    auto clef_anchors = find_staff_anchors(staff_fragments, clefs_keys, true);
+namespace {
+
+/// Where the page beside this one starts: x = slope * y + at.
+struct Gutter {
+    double slope, at;
+    double x(double y) const { return slope * y + at; }
+};
+
+/// Two facing pages in one picture: the right one's staffs start under each other, and a staff that runs on through that line has been
+/// joined across the fold. Its box is then as tall as both pages' curves, so the staff under it was dropped as a duplicate, and what
+/// was left was paired wrongly. Only looked for then: the left page's staffs, treble and bass, no longer come to an even number. When
+/// they do, `hymn_systems` cuts the joined ones back, and the reader sees them as they were found.
+std::optional<Gutter> gutter_between_pages(const std::vector<RawStaff>& raw, const std::vector<StaffAnchor>& clef_anchors) {
+    if (clef_anchors.empty()) return std::nullopt;
+    std::vector<double> units;
+    for (auto& a : clef_anchors) units.push_back(a.average_unit_size);
+    const double unit = median(units);
+    std::vector<cv::Point2d> starts;
+    double leftmost = 1e300;
+    for (auto& s : raw) leftmost = std::min(leftmost, s.min_x);
+    for (auto& s : raw) starts.push_back({s.min_x, (s.min_y + s.max_y) / 2});
+    std::optional<Gutter> best;
+    size_t most = 3;  // four that line up: fewer can be chance, or one staff broken in two at a bar line
+    for (size_t i = 0; i < starts.size(); i++)
+        for (size_t j = i + 1; j < starts.size(); j++) {
+            double dy = starts[j].y - starts[i].y;
+            if (std::abs(dy) < 5 * unit) continue;
+            double slope = (starts[j].x - starts[i].x) / dy;
+            if (std::abs(slope) > 0.35) continue;
+            Gutter g{slope, starts[i].x - slope * starts[i].y};
+            size_t on = 0;
+            for (auto& p : starts) on += std::abs(p.x - g.x(p.y)) < 2 * unit;
+            if (on <= most) continue;
+            // The left page's other staffs end at the fold, and none starts just short of it: else the line is only the hymn's own
+            // left edge, taken at a slant.
+            int left = 0, crossed = 0, ended = 0, short_of = 0;
+            for (auto& s : raw) {
+                double x = g.x(s.box.center().y);
+                if (s.min_x >= x - 2 * unit) continue;
+                if (s.min_x >= x - 10 * unit && s.max_x > x + 5 * unit) short_of++;
+                if (s.min_x >= x - 10 * unit || s.min_x > (leftmost + x) / 2) continue;  // not a scrap from the middle of a line
+                left++;
+                if (s.max_x > x + 5 * unit) crossed++;
+                else if (s.max_x < x + unit) ended++;
+            }
+            bool one_missing = left % 2 == 1;
+            if (crossed > 0 && ended >= std::max(crossed, 2) && short_of == 0 && one_missing)
+                best = Gutter{slope, g.at - 1.5 * unit}, most = on;
+        }
+    return best;
+}
+
+std::vector<RBox> on_side(const std::vector<RBox>& boxes, const Gutter& gutter, bool left) {
+    std::vector<RBox> out;
+    for (auto& b : boxes)
+        if ((b.center().x < gutter.x(b.center().y)) == left) out.push_back(b);
+    return out;
+}
+
+/// The pieces of staff line on one side of the gutter; one that crosses it is cut there.
+std::vector<RBox> cut_at(const std::vector<RBox>& fragments, const Gutter& gutter, bool left) {
+    std::vector<RBox> out;
+    for (auto& f : fragments) {
+        const double x = gutter.x(f.center().y), half = f.size().width / 2;
+        if ((left ? f.center().x + half <= x : f.center().x - half >= x)) {
+            out.push_back(f);
+            continue;
+        }
+        if (left ? f.center().x - half >= x - 2 : f.center().x + half <= x + 2) continue;
+        Contour kept;
+        for (auto& c : f.contours)
+            if (left ? c.x < x : c.x > x) kept.push_back(c);
+        const double y = f.get_center_extrapolated(x), thick = f.size().height / 2;
+        kept.push_back(cv::Point(int(x), int(std::floor(y - thick))));
+        kept.push_back(cv::Point(int(x), int(std::ceil(y + thick))));
+        out.push_back(create_rotated_bounding_box(kept, f.debug_id));
+    }
+    return out;
+}
+
+std::vector<RawStaff> find_raw_staffs(const cv::Mat& image, const cv::Mat& ink, const std::vector<RBox>& staff_fragments,
+                                      const std::vector<RBox>& clefs_keys, const std::vector<RBox>& likely_bar_or_rests_lines,
+                                      std::vector<StaffAnchor>& clef_anchors) {
+    clef_anchors = find_staff_anchors(staff_fragments, clefs_keys, true);
     auto anchors = clef_anchors;
     auto other_clefs = predict_other_anchors_from_clefs(clef_anchors, image);
     auto more = find_staff_anchors(staff_fragments, other_clefs, true);
@@ -713,10 +793,28 @@ std::vector<Staff> detect_staff(const cv::Mat& image, const std::vector<RBox>& s
     anchors.insert(anchors.end(), more.begin(), more.end());
     anchors = filter_unusual_anchors(anchors);
     auto raw = remove_duplicate_staffs(find_raw_staffs_by_connecting_line_fragments(anchors, staff_fragments));
-    cv::Mat ink = (image > 0) | (symbols > 0);
     raw = merge_staffs_in_same_row(raw, ink);
     auto without_clef = find_staffs_without_clef(raw, clef_anchors, staff_fragments, image);
     raw.insert(raw.end(), without_clef.begin(), without_clef.end());
+    return raw;
+}
+
+}  // namespace
+
+std::vector<Staff> detect_staff(const cv::Mat& image, const std::vector<RBox>& staff_fragments,
+                                const std::vector<RBox>& clefs_keys, const std::vector<RBox>& likely_bar_or_rests_lines,
+                                const cv::Mat& symbols) {
+    cv::Mat ink = (image > 0) | (symbols > 0);
+    std::vector<StaffAnchor> clef_anchors;
+    auto raw = find_raw_staffs(image, ink, staff_fragments, clefs_keys, likely_bar_or_rests_lines, clef_anchors);
+    if (auto gutter = gutter_between_pages(raw, clef_anchors)) {
+        raw.clear();
+        for (bool left : {true, false}) {
+            auto part = find_raw_staffs(image, ink, cut_at(staff_fragments, *gutter, left), on_side(clefs_keys, *gutter, left),
+                                        on_side(likely_bar_or_rests_lines, *gutter, left), clef_anchors);
+            raw.insert(raw.end(), part.begin(), part.end());
+        }
+    }
     std::vector<Staff> staffs;
     for (auto& r : raw)
         if (auto s = resample_staff(r)) staffs.push_back(*s);
