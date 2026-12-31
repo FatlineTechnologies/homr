@@ -646,7 +646,7 @@ std::vector<MultiStaff> hymn_systems(const std::vector<MultiStaff>& found) {
             // The facing page's starts past the column's middle (201's last bass staff starts
             // 12% in, where its lines fade, and is the hymn's).
             if (s->min_x > left + 0.5 * width) continue;
-            if (facing && s->max_x > right + 0.1 * width) {  // runs on across the gutter
+            if (facing && s->max_x > right + 0.06 * width) {  // runs on across the gutter
                 std::vector<StaffPoint> grid;
                 for (auto& p : s->grid)
                     if (p.x <= right + 0.02 * width) grid.push_back(p);
