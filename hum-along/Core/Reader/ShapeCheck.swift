@@ -127,13 +127,20 @@ struct ShapeCheck {
             for i in staff.noteheads.indices where staff.noteheads[i].other != 0 {
                 let head = staff.noteheads[i]
                 var moved = head
-                moved.position += head.other
+                let by = head.other.signum()
+                moved.position += by
                 moved.crop = head.otherCrop
-                moved.page.y -= Double(head.other) * head.unit / 2
+                moved.page.y -= Double(by) * head.unit / 2
                 func agrees(_ h: StaffImage.Notehead) -> Bool {
                     degree(h.crop) == ((Self.step(h, bass: h.lower || bass) - tonic) % 7 + 7) % 7
                 }
-                if !agrees(head), agrees(moved) { staff.noteheads[i] = moved }
+                guard !agrees(head), agrees(moved) else { continue }
+                // Moved away from a head a step behind it, which has to be right where it is.
+                if abs(head.other) == 2 {
+                    guard let behind = staff.noteheads.first(where: { $0.lower == head.lower && $0.position == head.position - by
+                        && abs($0.page.x - head.page.x) < 0.4 * head.unit }), agrees(behind) else { continue }
+                }
+                staff.noteheads[i] = moved
             }
             return staff
         }
@@ -345,7 +352,9 @@ struct ShapeCheck {
             let pitched = chord.filter { notes[$0].midi != nil && !notes[$0].unpitched }
             // Where the chord stands: by a note of it that is on a sure head.
             guard let (anchor, head) = pitched.compactMap({ i in heads(i, sure).first.map { (i, $0) } }).first else { continue }
-            let column = sure.filter { abs($0.page.x - head.page.x) < 0.6 * $0.unit }.sorted { $0.position > $1.position }
+            var column = sure.filter { abs($0.page.x - head.page.x) < 0.6 * $0.unit }.sorted { $0.position > $1.position }
+            // A stem up under two heads with theirs down: the foot of their flag (1953's, a third head under A over F).
+            if column.count == 3, column.map(\.stem) == [-1, -1, 1] { column.removeLast() }
             // Only one of the two found: a third note over it, on no head, is still one too many (117's B flat again).
             if column.count == 1, column[0].stem != 0, pitched.count == 3 {
                 let three = pitched.sorted { (notes[$0].step ?? 0) > (notes[$1].step ?? 0) }
@@ -359,7 +368,8 @@ struct ShapeCheck {
             // Two on a stem, or a stem each, the tenor's up and the bass's down, or two whole notes: a rest under a lone note, or the
             // tail of its flag, can pass for a head.
             let stems = column.map(\.stem)
-            guard stems == [1, 1] || stems == [-1, -1] || stems == [1, -1] || (stems == [0, 0] && column.allSatisfy(\.looksHollow)) else { continue }
+            // (An open triangle's stem down begins at its foot, under its middle, and goes unseen: 1953's held B flats.)
+            guard stems == [1, 1] || stems == [-1, -1] || stems == [1, -1] || ((stems == [0, 0] || stems == [0, -1]) && column.allSatisfy(\.looksHollow)) else { continue }
             let printed = column.map { Self.step($0, bass: true) }
             let missing = printed.filter { s in !pitched.contains { notes[$0].step == s } }
             // (Any head at all where it was read keeps a note: a shape can be misnamed.)
@@ -397,6 +407,31 @@ struct ShapeCheck {
         var changed = 0, added: [Int: Melody.Note] = [:], dropped = Set<Int>()
         for chord in chords.values {
             let pitched = chord.filter { notes[$0].midi != nil && !notes[$0].unpitched }.sorted { (notes[$0].step ?? 0) > (notes[$1].step ?? 0) }
+            // Two heads side by side, the soprano's and the alto's a step under it, and a third note read on neither: the
+            // soprano's flag, read as a high note over them, was hummed as the melody (1953's F, read D5: Jan 1 2027).
+            if pitched.count == 3, chord.count == 3,
+               let head = sure.first(where: { h in h.second == 2 && h.stem == 1 && pitched.contains { i in
+                   notes[i].step == Self.step(h, bass: false)
+                       && staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)).map { abs($0.x - h.page.x) < Self.reach * h.unit } == true } }) {
+                let step = Self.step(head, bass: false)
+                // Not a note on a head of its own over or under the pair, on the same stems.
+                let stray = pitched.filter { i in
+                    notes[i].step != step && notes[i].step != step - 1
+                        && !sure.contains { Self.step($0, bass: false) == notes[i].step && $0.stem != 0 && abs($0.page.x - head.page.x) < 0.6 * $0.unit }
+                }
+                let alto = pitched.first { notes[$0].step == step - 1 }
+                guard stray.count == (alto == nil ? 2 : 1) else { continue }
+                // With the alto misread too, the lower of the two is its.
+                if alto == nil {
+                    let low = stray.last!
+                    notes[low].step = step - 1
+                    notes[low].midi = Melody.midi(step: step - 1, fifths: fifths)
+                    notes[low].slur = "."
+                }
+                dropped.insert(stray.first!)
+                changed += 1
+                continue
+            }
             guard (1...3).contains(pitched.count), pitched.count == chord.count, let top = pitched.first,
                   let at = staff.pagePoint(x: Double(notes[top].x), y: Double(notes[top].y)),
                   let head = sure.first(where: { Self.step($0, bass: false) == notes[top].step && abs($0.page.x - at.x) < Self.reach * $0.unit }) else { continue }

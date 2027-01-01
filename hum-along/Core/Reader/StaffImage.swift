@@ -43,7 +43,8 @@ struct StaffImage {
         /// head beside it, a step lower (2); 0: none seen.
         var second = 0
         /// A hollow head whose white says it belongs a step up (1) or down (-1), and its picture
-        /// there: `ShapeCheck.settled` takes it if its shape agrees.
+        /// there: `ShapeCheck.settled` takes it if its shape agrees. 2 or -2: a step too, where it and the
+        /// head over or under it can't both be printed there.
         var other = 0
         var otherCrop: [UInt8] = []
 

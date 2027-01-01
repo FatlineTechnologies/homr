@@ -24,7 +24,8 @@ struct StaffNotehead {
     // side, a step lower; 0: neither.
     int second = 0;
     // A hollow head whose white says it belongs a step up (1) or down (-1): the picture centred there.
-    // The caller decides, by its shape (ShapeCheck.settled).
+    // The caller decides, by its shape (ShapeCheck.settled). 2 or -2: a step up or down too, but because it
+    // and the head over or under it can't both be right; the other one's shape counts as well.
     int other = 0;
     std::vector<uint8_t> other_crop;
 };
