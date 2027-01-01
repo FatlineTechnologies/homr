@@ -14,6 +14,7 @@
     NSInteger _stem;
     NSInteger _flags;
     BOOL _dotted;
+    NSInteger _second;
     NSInteger _other;
     NSData* _otherCrop;
 }
@@ -25,6 +26,7 @@
 - (NSInteger)stem { return _stem; }
 - (NSInteger)flags { return _flags; }
 - (BOOL)dotted { return _dotted; }
+- (NSInteger)second { return _second; }
 - (NSInteger)other { return _other; }
 - (NSData*)otherCrop { return _otherCrop; }
 @end
@@ -151,6 +153,7 @@ static cv::Mat BGRFromCGImage(CGImageRef image) {
                 n->_stem = h.stem;
                 n->_flags = h.flags;
                 n->_dotted = h.dotted;
+                n->_second = h.second;
                 n->_other = h.other;
                 if (h.other) n->_otherCrop = [NSData dataWithBytes:h.other_crop.data() length:h.other_crop.size()];
                 [heads addObject:n];

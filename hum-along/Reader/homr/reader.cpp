@@ -449,6 +449,33 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
             if (bot - top >= 2.5 * u && bot - rcy >= 1.0 * u && bot - rcy > best_ext) tip = bot, sx = down_x, hd.stem = -1;
         }
         reach[j] = std::abs(tip - rcy);
+        // A voice under it with a stem of its own: both stems two spaces or more past the head's middle,
+        // and, for one head with two, neither running on past its other side (a barline does).
+        if (up_x >= 0) {
+            double over = rcy - trace(up_x, rcy, -1), under = trace(up_x, rcy, 1) - rcy;
+            double left_over = down_x >= 0 ? rcy - trace(down_x, rcy, -1) : 0, left_under = down_x >= 0 ? trace(down_x, rcy, 1) - rcy : 0;
+            if (over >= 2.0 * u && under < 0.9 * u && left_under >= 2.0 * u && left_over < 0.9 * u && up_x - down_x > 0.7 * u) {
+                // Not with another head right under it, whose stem that is.
+                int on = 0, all = 0;
+                for (int y = int(rcy + 0.55 * u); y <= int(rcy + 1.6 * u); y++)
+                    for (int x = down_x + int(0.3 * u); x <= up_x - int(0.2 * u); x++) all++, on += clean_ink(x, y) ? 1 : 0;
+                if (all == 0 || on < 0.22 * all) hd.second = 1;
+            }
+            else if (over >= 2.0 * u && left_under < 2.0 * u) {
+                // The lower stem, its own column: it can stand a hair right of the upper one.
+                double down = 0;
+                for (int x = up_x - int(0.1 * u); x <= up_x + int(0.35 * u); x++) down = std::max(down, trace(x, rcy + u, 1) - rcy);
+                // Ink, the staff lines' left out, where that head would be, right of the stem and half a space
+                // down, and none left of the stem below this one: a third or more apart they are on one side.
+                auto full = [&](double xa, double xb, double ya, double yb) {
+                    int on = 0, all = 0;
+                    for (int y = int(rcy + ya * u); y <= int(rcy + yb * u); y++)
+                        for (int x = up_x + int(xa * u); x <= up_x + int(xb * u); x++) all++, on += clean_ink(x, y) ? 1 : 0;
+                    return all > 0 ? double(on) / all : 0;
+                };
+                if (down >= 2.2 * u && full(0.3, 1.0, 0.2, 0.8) >= 0.35 && full(-0.9, -0.25, 0.9, 2.2) < 0.1) hd.second = 2;
+            }
+        }
         if (hd.stem) {
             // The stem's width where it's narrowest between head and end (a flag widens its end).
             int sl = sx, sr = sx, w = 1 << 30;
