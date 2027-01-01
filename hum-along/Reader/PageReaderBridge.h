@@ -22,6 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger stem;
 @property(nonatomic, readonly) NSInteger flags;
 @property(nonatomic, readonly) BOOL dotted;
+/// A second voice on it (1) or beside it a step down (2), by the stems.
+@property(nonatomic, readonly) NSInteger second;
 /// A step up (1) or down (-1) it may belong instead, with its picture there; 0 and nil if none.
 @property(nonatomic, readonly) NSInteger other;
 @property(nonatomic, readonly, nullable) NSData* otherCrop;
