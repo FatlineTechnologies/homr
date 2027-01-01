@@ -165,6 +165,13 @@ struct ShapeCheck {
         }
         guard let unit = sure.first?.unit else { return nil }
         for h in sure.sorted(by: { $0.page.x < $1.page.x }) {
+            // Not the soprano's and alto's heads side by side: the limits this is held against (`StaffReader.agrees`) were set
+            // while most went unfound. Counted, they kept the worse reading of a line (1961's second, the melody's held B flat
+            // lost: Jan 1 2027).
+            func pair(_ a: StaffImage.Notehead, _ b: StaffImage.Notehead) -> Bool {
+                a.second == 2 && a.stem == 1 && !b.lower && b.stem == -1 && b.position == a.position - 1 && (0..<1.6 * unit).contains(b.page.x - a.page.x)
+            }
+            if staff.noteheads.contains(where: { pair($0, h) || (!$0.lower && pair(h, $0)) }) { continue }
             let m = Mark(x: h.page.x, step: Self.step(h, bass: false), length: h.inkLength)
             if let last = printed.last, m.x - last.x < 0.8 * unit {
                 if m.step! > last.step! { printed[printed.count - 1] = m }
