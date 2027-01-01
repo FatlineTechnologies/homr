@@ -5,6 +5,7 @@
 #include "staff_image.hpp"
 #include "systems.hpp"
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <sstream>
@@ -429,6 +430,30 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
         head.other_crop = shape_crop(gray, head.page.x, bottom - (head.position + by - 1) * head.unit / 2, head.unit);
         if (!head.other_crop.empty()) head.other = by;
     }
+    // Two open heads one over the other that can't be printed so: a step apart (on one stem they are a third
+    // apart or more, 2049's last MI over DO: one is off its place). Each gets the next place out as its
+    // `other`, as 2 or -2: its shape and its partner's settle it. Not filled ones: on close filled chords
+    // it was mostly wrong.
+    auto open = [&](size_t k) {
+        if (k >= sure) return true;  // found from its white
+        cv::Rect r(int(geo[k][1]), int(blobs[k].top), int(geo[k][2] - geo[k][1]), std::max(1, int(blobs[k].bottom - blobs[k].top)));
+        double thick = 0;
+        cv::minMaxLoc(depth(r & cv::Rect(0, 0, depth.cols, depth.rows)), nullptr, &thick);
+        return thick < 0.36 * u;  // (outlines that cross are thicker than one)
+    };
+    for (size_t j = 0; j < out.size(); j++)
+        for (size_t k = 0; k < out.size(); k++) {
+            if (out[j].lower != out[k].lower || std::abs(centres_roi[j].x - centres_roi[k].x) > 0.3 * u) continue;
+            if (out[j].position - out[k].position != 1 || !open(j) || !open(k)) continue;  // j the upper one
+            for (size_t i : {j, k}) {
+                auto& head = out[i];
+                int by = i == j ? 1 : -1;
+                if (head.other) continue;
+                const StaffPoint p = point_at(staff, head.page.x);
+                head.other_crop = shape_crop(gray, head.page.x, p.y[head.lower ? 9 : 4] - (head.position + by - 1) * head.unit / 2, head.unit);
+                if (!head.other_crop.empty()) head.other = 2 * by;
+            }
+        }
     // Each head's length from the ink (for the rhythm check), once every head is known.
     std::vector<double> reach(out.size(), 0);  // how far its stem runs past it
     for (size_t j = 0; j < out.size(); j++) {
@@ -622,6 +647,76 @@ std::vector<StaffNotehead> find_noteheads(const Staff& staff, const cv::Mat& gra
     }
     roi.copyTo(page, hl);  // the staff lines run on through hollow heads
     for (auto j = gone.rbegin(); j != gone.rend(); ++j) out.erase(out.begin() + long(*j));
+    // Two filled heads a step apart on either side of one line of stems, the upper voice's going up and the
+    // lower one's down (the soprano's F against the alto's E flat, 1953 and 1961, Jan 1 2027): with the lower
+    // one's flag closing a loop they make one blob far too big for a head, and neither was found. So look
+    // for the stems, with a head left of them and one a step down on their right. Last, and not drawn on
+    // `round_page`: nothing found before changes.
+    cv::Mat sum;
+    cv::integral(clean, sum, CV_32S);
+    auto full = [&](double xa, double ya, double xb, double yb) {
+        int l = std::clamp(int(std::lround(xa)), 0, clean.cols), r = std::clamp(int(std::lround(xb)), 0, clean.cols);
+        int a = std::clamp(int(std::lround(ya)), 0, clean.rows), b = std::clamp(int(std::lround(yb)), 0, clean.rows);
+        if (r <= l || b <= a) return 0.0;
+        return (sum.at<int>(b, r) - sum.at<int>(a, r) - sum.at<int>(b, l) + sum.at<int>(a, l)) / 255.0 / ((r - l) * (b - a));
+    };
+    struct Two { double score, x, y, line, unit; int position; bool lower; };
+    std::vector<Two> twos;
+    for (int sx = int(1.5 * u); sx < clean.cols - int(1.5 * u); sx++) {
+        const StaffPoint p = point_at(staff, x0 + sx);
+        if (p.y.size() != 5 && p.y.size() != 10) continue;
+        for (size_t five = 0; five < p.y.size(); five += 5) {
+            double bottom = p.y[five + 4] - y0, step = (p.y[five + 4] - p.y[five]) / 8;
+            for (int pos = 0; pos <= 10; pos++) {
+                double cy = bottom - (pos - 1) * step;
+                double left = full(sx - 0.95 * u, cy - 0.3 * u, sx - 0.2 * u, cy + 0.3 * u);
+                if (left < 0.75) continue;
+                double right = full(sx + 0.15 * u, cy + step - 0.3 * u, sx + 0.75 * u, cy + step + 0.3 * u);
+                // Nothing else of a chord or a beam beside them.
+                if (right < 0.5 || full(sx - 0.95 * u, cy - 1.2 * u, sx - 0.3 * u, cy - 0.75 * u) > 0.15
+                    || full(sx - 0.95 * u, cy + 0.8 * u, sx - 0.3 * u, cy + 1.3 * u) > 0.15
+                    || full(sx + 0.3 * u, cy - 0.9 * u, sx + 0.8 * u, cy - 0.45 * u) > 0.25) continue;
+                if (cy - trace(sx, cy, -1) < 2.2 * u || trace(sx, cy, 1) - cy < 2.2 * u) continue;
+                twos.push_back({left + right, double(sx), cy, p.y[five + 4], 2 * step, pos, five == 5});
+            }
+        }
+    }
+    std::stable_sort(twos.begin(), twos.end(), [](const Two& a, const Two& b) { return a.score > b.score; });
+    std::vector<Two> taken;
+    for (auto& t : twos) {
+        if (std::any_of(taken.begin(), taken.end(), [&](const Two& o) { return std::abs(o.x - t.x) < 1.5 * u && std::abs(o.y - t.y) < 2 * u; })) continue;
+        taken.push_back(t);
+        for (int side : {-1, 1}) {
+            StaffNotehead head;
+            head.position = side < 0 ? t.position : t.position - 1;
+            double line = t.line - (head.position - 1) * t.unit / 2, x = x0 + t.x + side * 0.62 * u;
+            auto there = std::find_if(out.begin(), out.end(), [&](const StaffNotehead& h) {
+                return h.lower == t.lower && h.position == head.position && std::abs(h.page.x - x) < 0.6 * u; });
+            if (there != out.end()) {
+                if (side < 0) there->second = 2;
+                continue;
+            }
+            head.page = {x, line};
+            head.unit = t.unit;
+            head.lower = t.lower;
+            head.stem = -side;
+            head.second = side < 0 ? 2 : 0;
+            int l, r;
+            double tip = trace(int(t.x), t.y, side);
+            stem_edges(int(t.x), t.y + (tip - t.y) * 0.6, l, r);
+            double edge = line - y0 + side * 0.8 * u;
+            head.flags = flag_count(l, r, tip, edge, side);
+            // A curled flag can itself have passed for heads, and `hugging_flag` skips their rows: here it is
+            // the ink right of the stem, most of the way from its end to the head.
+            double rows = 0;
+            for (double y = tip; side < 0 ? y <= edge : y >= edge; y -= side)
+                for (int dx = int(0.25 * u); dx <= u; dx++)
+                    if (clean_ink(r + dx, int(y))) { rows++; break; }
+            if (head.flags == 0 && rows >= 1.2 * u) head.flags = 1;
+            head.crop = shape_crop(gray, x, line, t.unit);
+            if (!head.crop.empty()) out.push_back(std::move(head));
+        }
+    }
     return out;
 }
 
