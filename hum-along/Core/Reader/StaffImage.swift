@@ -39,6 +39,9 @@ struct StaffImage {
         var stem = 0
         var flags = 0
         var dotted = false
+        /// A second voice with a stem of its own, by the stems: on this same head (1: one stem up, one down), or on a
+        /// head beside it, a step lower (2); 0: none seen.
+        var second = 0
         /// A hollow head whose white says it belongs a step up (1) or down (-1), and its picture
         /// there: `ShapeCheck.settled` takes it if its shape agrees.
         var other = 0

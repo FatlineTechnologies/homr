@@ -400,6 +400,22 @@ struct ShapeCheck {
             guard (1...3).contains(pitched.count), pitched.count == chord.count, let top = pitched.first,
                   let at = staff.pagePoint(x: Double(notes[top].x), y: Double(notes[top].y)),
                   let head = sure.first(where: { Self.step($0, bass: false) == notes[top].step && abs($0.page.x - at.x) < Self.reach * $0.unit }) else { continue }
+            // One head with two stems, the alto on the soprano's own note, or a head beside it a step down: read on no head
+            // at all, mostly a step or two low, the alto goes where the stems say (Dec 31 2026).
+            if head.second != 0, pitched.count == 2, let low = pitched.last {
+                let step = Self.step(head, bass: false) - (head.second == 1 ? 0 : 1)
+                guard notes[low].step != step, let own = staff.pagePoint(x: Double(notes[low].x), y: Double(notes[low].y)),
+                      !high.contains(where: { Self.step($0, bass: false) == notes[low].step && abs($0.page.x - own.x) < Self.reach * $0.unit }) else { continue }
+                notes[low].step = step
+                notes[low].midi = head.second == 1 ? notes[top].midi : Melody.midi(step: step, fifths: fifths)
+                notes[low].slur = "."
+                if head.second == 1 {
+                    notes[low].x = notes[top].x; notes[low].y = notes[top].y
+                    if low > top { notes.swapAt(low, top) }  // the later of two alike is the soprano (`Melody.parts`)
+                }
+                changed += 1
+                continue
+            }
             let column = high.filter { abs($0.page.x - head.page.x) < 0.6 * $0.unit }.sorted { $0.position > $1.position }
             let stems = column.map(\.stem)
             guard column.count == 2, column.allSatisfy({ c in sure.contains { $0.page == c.page } }), Self.step(column[0], bass: false) == notes[top].step,
@@ -436,11 +452,12 @@ struct ShapeCheck {
         var held = 0
         for upper in [true, false] {
             let lower = !upper || bassStaff
-            func stem(_ i: Int) -> Int? {  // of its own head; nil: none there, or another head in its column but `beside`'s
+            func head(_ i: Int) -> StaffImage.Notehead? {  // its own
                 guard let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { return nil }
                 return staff.noteheads.filter { ($0.lower || bassStaff) == lower && Self.step($0, bass: lower) == notes[i].step
-                    && abs($0.page.x - at.x) < Self.reach * $0.unit }.min { abs($0.page.x - at.x) < abs($1.page.x - at.x) }?.stem
+                    && abs($0.page.x - at.x) < Self.reach * $0.unit }.min { abs($0.page.x - at.x) < abs($1.page.x - at.x) }
             }
+            func stem(_ i: Int) -> Int? { head(i)?.stem }
             func alone(_ i: Int) -> Bool {
                 guard let at = staff.pagePoint(x: Double(notes[i].x), y: Double(notes[i].y)) else { return false }
                 return staff.noteheads.filter { ($0.lower || bassStaff) == lower && (-4...14).contains($0.position) && $0.stem != 0
@@ -449,9 +466,11 @@ struct ShapeCheck {
             let mine = notes.indices.filter { notes[$0].isUpperStaff == upper }
             let starts = Dictionary(grouping: mine) { notes[$0].start }
             for (_, pair) in starts where pair.count == 2 {
-                let two = pair.sorted { (notes[$0].step ?? .min) > (notes[$1].step ?? .min) }, top = two[0], low = two[1]
-                guard notes[top].midi != nil, notes[low].midi != nil, notes[top].step != notes[low].step, notes[top].duration == notes[low].duration,
-                      stem(top) == 1, stem(low) == -1 else { continue }
+                // On the same note the later one is the soprano (`Melody.parts`).
+                let two = pair.sorted { (notes[$0].step ?? .min, $0) > (notes[$1].step ?? .min, $1) }, top = two[0], low = two[1]
+                guard notes[top].midi != nil, notes[low].midi != nil, notes[top].duration == notes[low].duration,
+                      // On stems of their own: two heads, or one with both.
+                      notes[top].step == notes[low].step ? head(low)?.second == 1 : stem(top) == 1 && stem(low) == -1 else { continue }
                 while let next = starts[notes[low].start + notes[low].duration], next.count == 1, let n = next.first,
                       notes[n].midi != nil, notes[n].bar == notes[low].bar, (notes[n].step ?? .min) > (notes[low].step ?? .max), stem(n) == 1, alone(n) {
                     notes[low].duration = notes[low].duration + notes[n].duration

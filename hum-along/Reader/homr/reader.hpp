@@ -18,6 +18,11 @@ struct StaffNotehead {
     int stem = 0;         // 1: a stem up from its right side, -1: down from its left, 0: none found
     int flags = 0;        // flags or beams at the stem's far end (0 with no stem)
     bool dotted = false;  // a dot just right of it, in its space or the one above
+    // A second voice under it, for the alto that shares the soprano's note or sits a step below it
+    // (ShapeCheck.alto): 1: a stem down from its left side as well as one up from its right, two voices
+    // on one head; 2: the stem up from its right runs on down past it, to a head on that stem's other
+    // side, a step lower; 0: neither.
+    int second = 0;
     // A hollow head whose white says it belongs a step up (1) or down (-1): the picture centred there.
     // The caller decides, by its shape (ShapeCheck.settled).
     int other = 0;
